@@ -14,6 +14,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(metrique_require_explicit_
 [features]
 default = ["background-queue"]
 metrics-rs-024 = [ "dep:metrics_024", "dep:metrics-util_020" ]
+metrics-rs-025 = [ "dep:metrics_025", "dep:metrics-util_021" ]
 background-queue = [ "metrique-writer/background-queue" ]
 test-util = []
 # Required to allow docs to use links to tracing-appender
@@ -24,6 +25,8 @@ histogram = { workspace = true }
 pin-project = { workspace = true }
 metrics_024 = { workspace = true, optional = true }
 metrics-util_020 = { workspace = true, optional = true }
+metrics_025 = { workspace = true, optional = true }
+metrics-util_021 = { workspace = true, optional = true, features = ["registry"] }
 metrique-writer-core = { workspace = true }
 metrique-writer = { workspace = true }
 metrique-timesource = { workspace = true }
