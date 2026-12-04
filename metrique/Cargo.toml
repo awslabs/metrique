@@ -31,6 +31,7 @@ service-metrics = ["dep:metrique-service-metrics"]
 # re-export metrique-writer features
 metrics-rs-bridge = ["dep:metrique-metricsrs"]
 metrics-rs-024 = ["metrique-writer/metrics-rs-024", "metrique-metricsrs/metrics-rs-024"]
+metrics-rs-025 = ["metrics-rs-bridge", "metrique-writer/metrics-rs-025", "metrique-metricsrs/metrics-rs-025"]
 metrics_rs_024 = ["metrics-rs-024"]
 
 [dependencies]

@@ -40,8 +40,11 @@ let logger = MetricReporter::builder()
     .build_and_install();
 ```
 
-Currently, there is only 1 metrics.rs version supported (0.24), but when there
-will be more, having the feature-flag for an unused metrics.rs version will do no harm.
+Use `metrics-rs-024` for `metrics` 0.24 or `metrics-rs-025` for `metrics` 0.25. You can enable both features and select the recorder version through its trait type. Each facade version has its own global recorder. The Lambda reporter selects one version per process.
+
+Applications using the `metrique` crate can enable `metrics-rs-025` there and access the bridge through `metrique::metrics_rs`. For sink instrumentation through `metrique-writer` alone, enable `metrics-rs-025` on that crate.
+
+Key equality follows the selected facade version. In 0.25, labels with repeated keys compare equal when their key-value pairs differ only in order.
 
 [`metrics::Recorder`]: https://docs.rs/metrics/latest/metrics/trait.Recorder.html
 [`MetricReporter`]: https://docs.rs/metrique-metricsrs/latest/metrique_metricsrs/struct.MetricReporter.html

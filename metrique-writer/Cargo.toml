@@ -27,8 +27,9 @@ shuttle = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, default-features = false, features = [
     "sync",
 ] }
-tracing = { workspace = true, optional = true }
+tracing = { workspace = true }
 metrics_024 = { workspace = true, optional = true }
+metrics_025 = { workspace = true, optional = true }
 metrics-util_020 = { workspace = true, optional = true }
 metrique-writer-core = { workspace = true, features = ["serde"] }
 metrique-writer-macro = { workspace = true }
@@ -47,6 +48,7 @@ metrique-writer-format-emf = { path = "../metrique-writer-format-emf" }
 metrique-metricsrs = { path = "../metrique-metricsrs" }
 metrique = { path = "../metrique", default-features = false, features = ["service-metrics"] }
 metrics-util_020 = { workspace = true, features = ["debugging"] }
+metrics-util_021 = { workspace = true, features = ["debugging"] }
 futures = { workspace = true, features = ["executor"] }
 tokio = { workspace = true, features = ["macros", "test-util"] }
 tracing-appender = { workspace = true }
@@ -69,13 +71,13 @@ private-test-util = ["dep:tracing-appender"]
 # Deprecated name of metrics-rs-024 feature
 metrics_rs_024 = ["metrics-rs-024"]
 metrics-rs-024 = ["dep:metrics_024", "dep:metrics-util_020"]
+metrics-rs-025 = ["dep:metrics_025"]
 # Deprecated name of background-queue feature
 background_queue = ["background-queue"]
 background-queue = [
     "dep:tokio",
     "dep:crossbeam-queue",
     "dep:crossbeam-utils",
-    "dep:tracing",
 ]
 # Runs the background-queue implementation on shuttle-native primitives instead of
 # crossbeam, so Shuttle's scheduler can explore thread interleavings. Test-only.

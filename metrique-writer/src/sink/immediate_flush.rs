@@ -10,7 +10,7 @@ use crate::{
     stream::{EntryIoStream, IoStreamError},
 };
 
-#[cfg(feature = "metrics-rs-024")]
+#[cfg(any(feature = "metrics-rs-024", feature = "metrics-rs-025"))]
 use super::metrics::FlushImmediatelyMetricsRsObserver;
 use super::{
     FlushWait,
@@ -77,14 +77,14 @@ impl FlushImmediatelyBuilder {
     /// For example (assuming you already have a [`metrics::Recorder`] named `recorder`
     /// and an [`EntryIoStream`] named `stream`).
     ///
-    /// [`metrics::Recorder`]: metrics_024::Recorder
+    /// [`metrics::Recorder`]: https://docs.rs/metrics/0.25/metrics/trait.Recorder.html
     /// ```
     /// # use metrics_024 as metrics;
     /// # use metrics_util_020 as metrics_util;
     /// # use std::sync::{Arc, Mutex};
     /// # use metrique_writer::{Entry, GlobalEntrySink};
     /// # use metrique_writer::sink::{AnyEntrySink, FlushImmediately, FlushImmediatelyBuilder};
-    /// # use metrique_writer::sink::{describe_sink_metrics, global_entry_sink};
+    /// # use metrique_writer::sink::{describe_immediate_flush_metrics, global_entry_sink};
     /// # use metrique_writer::AttachGlobalEntrySink;
     /// # use metrics_util::debugging::DebugValue;
     /// # let recorder = Arc::new(metrics_util::debugging::DebuggingRecorder::new());
@@ -100,14 +100,14 @@ impl FlushImmediatelyBuilder {
     /// }
     ///
     /// metrics::set_global_recorder(recorder).unwrap();
-    /// describe_sink_metrics::<dyn metrics::Recorder>();
+    /// describe_immediate_flush_metrics::<dyn metrics::Recorder>();
     ///
     /// let sink = FlushImmediatelyBuilder::new()
     ///     .metrics_recorder_global::<dyn metrics::Recorder>()
     ///     .build::<MyMetrics, _>(stream);
     ///
     /// ```
-    #[cfg(feature = "metrics-rs-024")]
+    #[cfg(any(feature = "metrics-rs-024", feature = "metrics-rs-025"))]
     #[allow(private_bounds)]
     pub fn metrics_recorder_global<V: super::metrics::GlobalRecorderVersion + ?Sized>(
         mut self,
@@ -129,7 +129,7 @@ impl FlushImmediatelyBuilder {
     /// For example (assuming you already have a [`metrics::Recorder`] named `recorder`
     /// and an [`EntryIoStream`] named `stream`).
     ///
-    /// [`metrics::Recorder`]: metrics_024::Recorder
+    /// [`metrics::Recorder`]: https://docs.rs/metrics/0.25/metrics/trait.Recorder.html
     /// ```
     /// # use metrics_024 as metrics;
     /// # use metrics_util_020 as metrics_util;
@@ -157,7 +157,7 @@ impl FlushImmediatelyBuilder {
     ///     .metrics_recorder_local::<dyn metrics::Recorder, _>(recorder)
     ///     .build::<MyMetrics, _>(stream);
     /// ```
-    #[cfg(feature = "metrics-rs-024")]
+    #[cfg(any(feature = "metrics-rs-024", feature = "metrics-rs-025"))]
     pub fn metrics_recorder_local<V: super::metrics::LocalRecorderVersion<R> + ?Sized, R>(
         mut self,
         recorder: R,
@@ -540,6 +540,48 @@ mod tests {
         };
         assert_eq!(value.len(), 2);
         assert_eq!(name.key().name(), "metrique_flush_time_us");
+    }
+
+    #[cfg(feature = "metrics-rs-025")]
+    #[test]
+    fn metrics_025_global_and_local_recorders() {
+        use metrics_025::{Recorder, Unit};
+        use metrics_util_021::debugging::{DebugValue, DebuggingRecorder};
+
+        let output: Arc<Mutex<TestStream>> = Default::default();
+        let recorder = DebuggingRecorder::new();
+        let snapshot = recorder.snapshotter();
+
+        metrics_025::with_local_recorder(&recorder, || {
+            describe_immediate_flush_metrics::<dyn Recorder>();
+            let sink = FlushImmediatelyBuilder::new()
+                .metric_name("test-sink")
+                .metrics_recorder_global::<dyn Recorder>()
+                .build::<TestEntry, _>(Arc::clone(&output));
+            sink.append(TestEntry(1));
+        });
+
+        let sink = FlushImmediatelyBuilder::new()
+            .metric_name("test-sink")
+            .metrics_recorder_local::<dyn Recorder, _>(recorder)
+            .build::<TestEntry, _>(Arc::clone(&output));
+        sink.append(TestEntry(2));
+        assert_eq!(output.lock().unwrap().values, [1, 2]);
+
+        let snapshot = snapshot.snapshot().into_vec();
+        let (key, unit, _, value) = snapshot
+            .iter()
+            .find(|(key, _, _, _)| key.key().name() == "metrique_flush_time_us")
+            .unwrap();
+        assert_eq!(
+            key.key()
+                .labels()
+                .map(|label| (label.key(), label.value()))
+                .collect::<Vec<_>>(),
+            [("sink", "test-sink")]
+        );
+        assert_eq!(*unit, Some(Unit::Microseconds));
+        assert!(matches!(value, DebugValue::Histogram(samples) if samples.len() == 2));
     }
 
     #[derive(Default, Clone)]
