@@ -1,8 +1,9 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-#[cfg(feature = "background-queue")]
+#[cfg(all(feature = "background-queue", feature = "metrics-rs-024"))]
 use super::observer::{BackgroundQueueEvent, BackgroundQueueObserver};
+#[cfg(feature = "metrics-rs-024")]
 use super::observer::{FlushImmediatelyEvent, FlushImmediatelyObserver};
 
 /// Defines callbacks for recording metrics
@@ -14,6 +15,7 @@ use super::observer::{FlushImmediatelyEvent, FlushImmediatelyObserver};
 /// (for a supported version of `metrics.rs`),
 ///
 /// [metrics::Recorder]: metrics_024::Recorder
+#[cfg(feature = "metrics-rs-024")]
 pub trait MetricRecorder: Send + Sync {
     /// Records a histogram entry. metric is used to define the metric, sink to define the sink, value the histogram value
     fn record_histogram(&self, metric: &'static str, sink: &str, value: u32);
@@ -144,6 +146,7 @@ impl<R: metrics_024::Recorder + Send + Sync> MetricRecorder for LocalMetricsRs02
 }
 
 pub(crate) trait GlobalRecorderVersion {
+    #[cfg(feature = "metrics-rs-024")]
     fn recorder() -> impl MetricRecorder + 'static;
     fn describe(metrics: &[DescribedMetric]);
 }
@@ -205,6 +208,7 @@ pub struct DescribedMetric {
     pub description: &'static str,
 }
 
+#[cfg(feature = "metrics-rs-024")]
 pub trait LocalRecorderVersion<R> {
     fn recorder(recorder: R) -> impl MetricRecorder + 'static;
 }
@@ -221,10 +225,10 @@ where
 
 /// Adapts a [`MetricRecorder`] to the [`BackgroundQueueObserver`] trait by mapping
 /// each event to the built-in `metrique_*` counter/histogram on the recorder.
-#[cfg(feature = "background-queue")]
+#[cfg(all(feature = "background-queue", feature = "metrics-rs-024"))]
 pub(crate) struct BackgroundQueueMetricsRsObserver<R: MetricRecorder>(pub(crate) R);
 
-#[cfg(feature = "background-queue")]
+#[cfg(all(feature = "background-queue", feature = "metrics-rs-024"))]
 impl<R: MetricRecorder> BackgroundQueueObserver for BackgroundQueueMetricsRsObserver<R> {
     // Match exhaustively (no wildcard): adding a `BackgroundQueueEvent` variant is a
     // non-breaking change for external observers but a compile error here until the
@@ -261,8 +265,10 @@ impl<R: MetricRecorder> BackgroundQueueObserver for BackgroundQueueMetricsRsObse
 
 /// Adapts a [`MetricRecorder`] to the [`FlushImmediatelyObserver`] trait by mapping
 /// each event to the built-in `metrique_*` counter/histogram on the recorder.
+#[cfg(feature = "metrics-rs-024")]
 pub(crate) struct FlushImmediatelyMetricsRsObserver<R: MetricRecorder>(pub(crate) R);
 
+#[cfg(feature = "metrics-rs-024")]
 impl<R: MetricRecorder> FlushImmediatelyObserver for FlushImmediatelyMetricsRsObserver<R> {
     // Match exhaustively (no wildcard): adding a `FlushImmediatelyEvent` variant is a
     // non-breaking change for external observers but a compile error here until the

@@ -22,8 +22,8 @@ echo "→ Running shuttle tests..."
 
 # Build and test matrix
 for toolchain in 1.91.0 stable nightly; do
-    for flags in "--all-features" "--no-default-features"; do
-        echo "→ Building with $toolchain $flags..."
+    for flags in "--all-features" "--no-default-features" ""; do
+        echo "→ Building with $toolchain ${flags:-default-features}..."
 
         if [ "$toolchain" != "stable" ]; then
             rm -fv Cargo.lock

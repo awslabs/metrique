@@ -38,7 +38,7 @@ tokio = { workspace = true, features = ["sync"] }
 metrique-writer-core = { workspace = true, features = ["serde"] }
 metrique-macro = { workspace = true }
 metrique-core = { workspace = true }
-metrique-writer = { workspace = true, features = ["background-queue", "tracing-subscriber-03", "metrics-rs-024"] }
+metrique-writer = { workspace = true, features = ["background-queue", "tracing-subscriber-03"] }
 metrique-metricsrs = { workspace = true, optional = true }
 metrique-service-metrics = { workspace = true, optional = true }
 metrique-timesource = { workspace = true }

@@ -14,7 +14,7 @@ itertools = { workspace = true }
 
 [dev-dependencies]
 metrique = { path = "../metrique", default-features = false, features = ["service-metrics"] }
-metrique-writer = { path = "../metrique-writer", default-features = false, features = ["background-queue", "tracing-subscriber-03", "metrics-rs-024"] }
+metrique-writer = { path = "../metrique-writer", default-features = false, features = ["background-queue", "tracing-subscriber-03"] }
 
 [package.metadata.docs.rs]
 all-features = true

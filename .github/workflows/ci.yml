@@ -50,6 +50,7 @@ jobs:
         flags:
           - "--all-features"
           - "--no-default-features"
+          - "" # default features
     env:
       RUST_BACKTRACE: 1
     steps:

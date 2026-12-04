@@ -12,10 +12,9 @@ use metrique_writer_core::{
 
 use crate::{Entry, EntryIoStreamExt, EntrySink, rate_limit::rate_limited};
 
-use super::metrics::{
-    BackgroundQueueMetricsRsObserver, DescribedMetric, GlobalRecorderVersion, LocalRecorderVersion,
-    MetricsRsType, MetricsRsUnit,
-};
+#[cfg(feature = "metrics-rs-024")]
+use super::metrics::{BackgroundQueueMetricsRsObserver, LocalRecorderVersion};
+use super::metrics::{DescribedMetric, GlobalRecorderVersion, MetricsRsType, MetricsRsUnit};
 use super::observer::{BackgroundQueueEvent, BackgroundQueueObserver};
 use super::shuttle_primitives::{
     ArrayQueue, AtomicBool, Ordering, Parker, Unparker, deadline_reached, mpsc, thread,
@@ -266,6 +265,7 @@ impl BackgroundQueueBuilder {
     /// ```
     ///
     /// [metrique_metricsrs]: https://docs.rs/metrique_metricsrs
+    #[cfg(feature = "metrics-rs-024")]
     #[allow(private_bounds)]
     pub fn metrics_recorder_global<V: GlobalRecorderVersion + ?Sized>(mut self) -> Self {
         self.observer = Some(Box::new(BackgroundQueueMetricsRsObserver(V::recorder())));
@@ -327,6 +327,7 @@ impl BackgroundQueueBuilder {
     /// #     u.is_some() && d.is_some()
     /// # }))
     /// ```
+    #[cfg(feature = "metrics-rs-024")]
     #[allow(private_bounds)]
     pub fn metrics_recorder_local<V: LocalRecorderVersion<R> + ?Sized, R>(
         mut self,
@@ -860,7 +861,8 @@ impl<S: EntryIoStream, E: Entry> Receiver<S, E> {
 ///
 /// [metrique_metricsrs]: https://docs.rs/metrique_metricsrs
 ///
-/// ```no_run
+#[cfg_attr(feature = "metrics-rs-024", doc = "```no_run")]
+#[cfg_attr(not(feature = "metrics-rs-024"), doc = "```ignore")]
 /// # use metrics_024 as metrics;
 /// metrique_writer::sink::describe_sink_metrics::<dyn metrics::Recorder>();
 /// ```

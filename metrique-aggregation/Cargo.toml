@@ -13,7 +13,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(metrique_require_explicit_
 
 [dependencies]
 metrique = { workspace = true, features = ["service-metrics"] }
-metrique-writer = { workspace = true, features = ["background-queue", "tracing-subscriber-03", "metrics-rs-024"] }
+metrique-writer = { workspace = true, features = ["background-queue", "tracing-subscriber-03"] }
 metrique-core = { workspace = true }
 metrique-macro = { workspace = true }
 smallvec.workspace = true
