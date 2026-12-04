@@ -60,7 +60,6 @@ rstest = { workspace = true }
 default = [
     "background-queue",
     "tracing-subscriber-03",
-    "metrics-rs-024",
 ]
 test-util = ["metrique-writer-core/test-util", "dep:ordered-float"]
 # Private utilities for testing the formatter crates. 100% unstable, do not use outside of this workspace

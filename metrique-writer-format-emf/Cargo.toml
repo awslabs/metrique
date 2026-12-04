@@ -20,7 +20,7 @@ hashbrown = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 tracing = { workspace = true }
 metrique-writer-core = { workspace = true, features = ["serde"] }
-metrique-writer = { workspace = true, features = ["background-queue", "tracing-subscriber-03", "metrics-rs-024"] }
+metrique-writer = { workspace = true, features = ["background-queue", "tracing-subscriber-03"] }
 
 [dev-dependencies]
 assert-json-diff = { workspace = true }

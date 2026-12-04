@@ -9,7 +9,7 @@ repository = "https://github.com/awslabs/metrique"
 readme = "README.md"
 
 [dependencies]
-metrique-writer = { workspace = true, features = ["background-queue", "tracing-subscriber-03", "metrics-rs-024"] }
+metrique-writer = { workspace = true, features = ["background-queue", "tracing-subscriber-03"] }
 
 [dev-dependencies]
 

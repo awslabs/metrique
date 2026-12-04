@@ -368,6 +368,13 @@ impl<S: EntryIoStream> AnyEntrySink for AnyFlushImmediately<S> {
     }
 }
 
+/// Contains metadata for the FlushImmediately metrics emitted by this crate, for implementing
+/// your custom describe function.
+///
+/// The following metrics exist:
+/// 1. `metrique_flush_time_us` - histogram of flush operation times in microseconds.
+/// 2. `metrique_io_errors` - counter of IO errors when emitting from this sink.
+/// 3. `metrique_validation_errors` - counter of validation errors when emitting from this sink.
 pub const IMMEDIATE_FLUSH_METRICS: &[DescribedMetric] = &[
     DescribedMetric {
         name: "metrique_flush_time_us",
@@ -399,7 +406,8 @@ pub const IMMEDIATE_FLUSH_METRICS: &[DescribedMetric] = &[
 ///
 /// [metrique_metricsrs]: https://docs.rs/metrique_metricsrs
 ///
-/// ```no_run
+#[cfg_attr(feature = "metrics-rs-024", doc = "```no_run")]
+#[cfg_attr(not(feature = "metrics-rs-024"), doc = "```ignore")]
 /// # use metrics_024 as metrics;
 /// metrique_writer::sink::describe_immediate_flush_metrics::<dyn metrics::Recorder>();
 /// ```

@@ -20,7 +20,7 @@ pub use background::{BACKGROUND_QUEUE_METRICS, describe_sink_metrics};
 #[cfg(feature = "background-queue")]
 pub use background::{BackgroundQueue, BackgroundQueueBuilder, BackgroundQueueJoinHandle};
 pub use immediate_flush::{
-    AnyFlushImmediately, FlushImmediately, FlushImmediatelyBuilder,
+    AnyFlushImmediately, FlushImmediately, FlushImmediatelyBuilder, IMMEDIATE_FLUSH_METRICS,
     describe_immediate_flush_metrics,
 };
 pub use metrique_writer_core::sink::{AnyEntrySink, AppendOnDrop, FlushWait};
