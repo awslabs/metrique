@@ -27,9 +27,9 @@ shuttle = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, default-features = false, features = [
     "sync",
 ] }
-tracing = { workspace = true, optional = true }
+tracing = { workspace = true }
 metrics_024 = { workspace = true, optional = true }
-metrics-util_020 = { workspace = true, optional = true }
+metrics_025 = { workspace = true, optional = true }
 metrique-writer-core = { workspace = true, features = ["serde"] }
 metrique-writer-macro = { workspace = true }
 metrique-core = { workspace = true }
@@ -47,8 +47,9 @@ metrique-writer-format-emf = { path = "../metrique-writer-format-emf" }
 metrique-metricsrs = { path = "../metrique-metricsrs" }
 metrique = { path = "../metrique", default-features = false, features = ["service-metrics"] }
 metrics-util_020 = { workspace = true, features = ["debugging"] }
+metrics-util_021 = { workspace = true, features = ["debugging"] }
 futures = { workspace = true, features = ["executor"] }
-tokio = { workspace = true, features = ["macros", "test-util"] }
+tokio = { workspace = true, features = ["macros", "net", "test-util"] }
 tracing-appender = { workspace = true }
 tempfile = { workspace = true }
 assert_approx_eq = { workspace = true }
@@ -65,16 +66,21 @@ test-util = ["metrique-writer-core/test-util", "dep:ordered-float"]
 # Private utilities for testing the formatter crates. 100% unstable, do not use outside of this workspace
 # dep:tracing-appender is for rustdoc
 private-test-util = ["dep:tracing-appender"]
+# metrics.rs bridge for the sink instrumentation. Enable exactly one version:
+# `metrics-rs-024` and `metrics-rs-025` are mutually exclusive (see src/metrics_rs.rs).
+# The `metrique-metricsrs` entries only affect the dev-dependency used by doctests.
 # Deprecated name of metrics-rs-024 feature
 metrics_rs_024 = ["metrics-rs-024"]
-metrics-rs-024 = ["dep:metrics_024", "dep:metrics-util_020"]
+metrics-rs-024 = ["metrics-rs", "dep:metrics_024", "metrique-metricsrs/metrics-rs-024"]
+metrics-rs-025 = ["metrics-rs", "dep:metrics_025", "metrique-metricsrs/metrics-rs-025"]
+# Internal: enabled by every version feature above. Gate version-independent code on this.
+metrics-rs = []
 # Deprecated name of background-queue feature
 background_queue = ["background-queue"]
 background-queue = [
     "dep:tokio",
     "dep:crossbeam-queue",
     "dep:crossbeam-utils",
-    "dep:tracing",
 ]
 # Runs the background-queue implementation on shuttle-native primitives instead of
 # crossbeam, so Shuttle's scheduler can explore thread interleavings. Test-only.
@@ -85,7 +91,9 @@ tracing-subscriber-03 = ["dep:tracing-subscriber"]
 ordered-float = ["dep:ordered-float"]
 
 [package.metadata.docs.rs]
-all-features = true
+# Not `all-features`: metrics-rs-024 and metrics-rs-025 are mutually exclusive. Documents the
+# bridge with metrics 0.25; also omits test-only `_shuttle` and deprecated feature aliases.
+features = ["background-queue", "metrics-rs-025", "ordered-float", "private-test-util", "test-util", "tracing-subscriber-03"]
 targets = ["x86_64-unknown-linux-gnu"]
 rustdoc-args = ["--cfg", "docsrs"]
 cargo-args = ["-Zunstable-options", "-Zrustdoc-scrape-examples"]

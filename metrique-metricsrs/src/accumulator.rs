@@ -12,19 +12,20 @@ use derive_where::derive_where;
 use metrique_writer_core::{Entry, EntryWriter, Observation, value::MetricFlags};
 
 /// A [`metrics_util::Storage`] that uses [`crate::metrics_histogram::Histogram`] for its histogram implementation.
-#[cfg_attr(not(feature = "metrics-rs-024"), allow(unused))]
+#[cfg_attr(not(feature = "metrics-rs"), allow(unused))]
 pub struct AtomicStorageWithHistogram;
 
-#[cfg(feature = "metrics-rs-024")]
-mod impls_024 {
+#[cfg(feature = "metrics-rs")]
+mod impls {
+    use crate::metrics_rs::{self as metrics, util as metrics_util};
     use std::sync::{Arc, atomic::AtomicU64};
 
-    use metrics_024::{
+    use metrics::{
         Counter, Gauge, Histogram, Key, KeyName, Metadata, Recorder, SharedString, Unit,
     };
-    use metrics_util_020::registry::Storage;
+    use metrics_util::registry::Storage;
 
-    use crate::{MetricRecorder, unit::metrics_024_unit_to_metrique_unit};
+    use crate::{MetricRecorder, unit::metrics_unit_to_metrique_unit};
 
     impl<K> Storage<K> for super::AtomicStorageWithHistogram {
         type Counter = Arc<AtomicU64>;
@@ -44,71 +45,69 @@ mod impls_024 {
         }
     }
 
-    impl Recorder for MetricRecorder<dyn metrics_024::Recorder> {
+    impl Recorder for MetricRecorder<dyn metrics::Recorder> {
         fn describe_counter(
             &self,
-            key: metrics_024::KeyName,
-            unit: Option<metrics_024::Unit>,
-            _description: metrics_024::SharedString,
+            key: metrics::KeyName,
+            unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
         ) {
             self.0.units.write().unwrap().insert(
                 key.as_str().to_string(),
-                metrics_024_unit_to_metrique_unit(unit),
+                metrics_unit_to_metrique_unit(unit),
             );
         }
 
         fn describe_gauge(
             &self,
-            key: metrics_024::KeyName,
-            unit: Option<metrics_024::Unit>,
-            _description: metrics_024::SharedString,
+            key: metrics::KeyName,
+            unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
         ) {
             self.0.units.write().unwrap().insert(
                 key.as_str().to_string(),
-                metrics_024_unit_to_metrique_unit(unit),
+                metrics_unit_to_metrique_unit(unit),
             );
         }
 
         fn describe_histogram(
             &self,
-            key: metrics_024::KeyName,
-            unit: Option<metrics_024::Unit>,
-            _description: metrics_024::SharedString,
+            key: metrics::KeyName,
+            unit: Option<metrics::Unit>,
+            _description: metrics::SharedString,
         ) {
             self.0.units.write().unwrap().insert(
                 key.as_str().to_string(),
-                metrics_024_unit_to_metrique_unit(unit),
+                metrics_unit_to_metrique_unit(unit),
             );
         }
 
         fn register_counter(
             &self,
-            key: &metrics_024::Key,
-            _metadata: &metrics_024::Metadata<'_>,
-        ) -> metrics_024::Counter {
-            metrics_024::Counter::from_arc(self.0.registry.get_or_create_counter(key, Clone::clone))
+            key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Counter {
+            metrics::Counter::from_arc(self.0.registry.get_or_create_counter(key, Clone::clone))
         }
 
         fn register_gauge(
             &self,
-            key: &metrics_024::Key,
-            _metadata: &metrics_024::Metadata<'_>,
-        ) -> metrics_024::Gauge {
-            metrics_024::Gauge::from_arc(self.0.registry.get_or_create_gauge(key, Clone::clone))
+            key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Gauge {
+            metrics::Gauge::from_arc(self.0.registry.get_or_create_gauge(key, Clone::clone))
         }
 
         fn register_histogram(
             &self,
-            key: &metrics_024::Key,
-            _metadata: &metrics_024::Metadata<'_>,
-        ) -> metrics_024::Histogram {
-            metrics_024::Histogram::from_arc(
-                self.0.registry.get_or_create_histogram(key, Clone::clone),
-            )
+            key: &metrics::Key,
+            _metadata: &metrics::Metadata<'_>,
+        ) -> metrics::Histogram {
+            metrics::Histogram::from_arc(self.0.registry.get_or_create_histogram(key, Clone::clone))
         }
     }
 
-    impl Recorder for super::SharedRecorder<dyn metrics_024::Recorder> {
+    impl Recorder for super::SharedRecorder<dyn metrics::Recorder> {
         fn describe_counter(&self, key: KeyName, unit: Option<Unit>, description: SharedString) {
             self.0.describe_counter(key, unit, description);
         }
@@ -357,12 +356,12 @@ impl<V: MetricsRsVersion> Debug for SharedRecorder<V> {
     }
 }
 
-#[cfg(feature = "metrics-rs-024")]
+#[cfg(feature = "metrics-rs")]
 #[cfg(test)]
 mod test {
     use std::time::UNIX_EPOCH;
 
-    use metrics_024::{histogram, with_local_recorder};
+    use crate::metrics_rs::{self as metrics, histogram, with_local_recorder};
     use metrique_timesource::{TimeSource, fakes::StaticTimeSource};
     use metrique_writer_core::{format::Format, test_stream::DummyFormat};
     use rstest::rstest;
@@ -376,10 +375,10 @@ mod test {
         #[case] emit_zero_counters: bool,
         #[case] expected_result: Option<u64>,
     ) {
-        let accumulator: MetricRecorder<dyn metrics_024::Recorder> =
+        let accumulator: MetricRecorder<dyn metrics::Recorder> =
             MetricRecorder::new_with_emit_zero_counters(emit_zero_counters);
-        metrics_024::with_local_recorder(&accumulator, || {
-            metrics_024::counter!("a").increment(1);
+        metrics::with_local_recorder(&accumulator, || {
+            metrics::counter!("a").increment(1);
         });
         let read0 = accumulator.readout();
         assert_eq!(read0.counter_value("a"), Some(1));

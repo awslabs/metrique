@@ -30,7 +30,10 @@ private-test-util = ["dep:tracing-appender", "dep:tracing-subscriber"]
 service-metrics = ["dep:metrique-service-metrics"]
 # re-export metrique-writer features
 metrics-rs-bridge = ["dep:metrique-metricsrs"]
-metrics-rs-024 = ["metrique-writer/metrics-rs-024", "metrique-metricsrs/metrics-rs-024"]
+# `metrics-rs-024` and `metrics-rs-025` are mutually exclusive. They configure the bridge only
+# when `metrics-rs-bridge` is also enabled.
+metrics-rs-024 = ["metrique-writer/metrics-rs-024", "metrique-metricsrs?/metrics-rs-024"]
+metrics-rs-025 = ["metrique-writer/metrics-rs-025", "metrique-metricsrs?/metrics-rs-025"]
 metrics_rs_024 = ["metrics-rs-024"]
 
 [dependencies]
@@ -87,7 +90,9 @@ name = "json"
 required-features = ["json"]
 
 [package.metadata.docs.rs]
-all-features = true
+# Not `all-features`: metrics-rs-024 and metrics-rs-025 are mutually exclusive. Documents the
+# bridge with metrics 0.25; also omits test-only `_shuttle` and deprecated feature aliases.
+features = ["emf", "json", "local-format", "metrics-rs-025", "metrics-rs-bridge", "private-test-util", "service-metrics", "test-util"]
 targets = ["x86_64-unknown-linux-gnu"]
 rustdoc-args = ["--cfg", "docsrs"]
 cargo-args = ["-Zunstable-options", "-Zrustdoc-scrape-examples"]
