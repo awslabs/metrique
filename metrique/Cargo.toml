@@ -6,7 +6,7 @@ license = "Apache-2.0"
 description = "Library for generating wide event metrics"
 repository = "https://github.com/awslabs/metrique"
 readme = "README.md"
-rust-version = "1.91" # See .github/workflows/ci.yml
+rust-version = "1.91.1" # See .github/workflows/ci.yml
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(metrique_require_explicit_impls)', 'cfg(shuttle)'] }

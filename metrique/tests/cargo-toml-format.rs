@@ -2,12 +2,9 @@ use rstest::rstest;
 use std::fs;
 use std::path::PathBuf;
 
-const MSRV: &'static str = "1.91.0";
-
-// return just major and minor versions of msrv
-fn msrv_major_minor() -> String {
-    MSRV.split('.').take(2).collect::<Vec<_>>().join(".")
-}
+// The full version, patch included: `rust-version = "1.91"` would mean 1.91.0, and the
+// MSRV-aware resolver would then avoid dependency versions that need 1.91.1.
+const MSRV: &'static str = "1.91.1";
 
 #[rstest]
 /// Test that the Cargo.tomls do not have issues that make `cargo publish` hard
@@ -103,10 +100,10 @@ fn test_cargo_toml_format(
 
         assert_eq!(
             rust_version,
-            msrv_major_minor(),
+            MSRV,
             "package.rust-version in {} must equal MSRV ({})",
             toml_path.display(),
-            msrv_major_minor()
+            MSRV
         );
     }
 

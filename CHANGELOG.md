@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(metrique-writer)* `metrics-rs-024` is no longer a default feature ([#441](https://github.com/awslabs/metrique/issues/441)), so `metrics` 0.24 and `metrics-util` 0.20 are no longer always in the dependency graph. To call `BackgroundQueueBuilder::metrics_recorder_global` / `metrics_recorder_local`, `FlushImmediatelyBuilder::metrics_recorder_global` / `metrics_recorder_local`, `sink::describe_sink_metrics`, or `sink::describe_immediate_flush_metrics`, enable `metrics-rs-024` on `metrique-writer`.
 - *(metrique)* `metrique` no longer enables `metrique-writer/metrics-rs-024`. To use the `metrics.rs` bridge through `metrique::writer::sink`, enable `metrique/metrics-rs-024`.
 - *(metrique-aggregation)*, *(metrique-service-metrics)*, *(metrique-writer-format-emf)*, *(metrique-writer-format-json)*: these crates no longer enable `metrique-writer/metrics-rs-024`. If you call the bridge APIs listed above and were getting the feature through one of these crates, enable it on your own `metrique-writer` or `metrique` dependency.
+- The minimum supported Rust version of every crate is now 1.91.1 (was 1.91.0), so the workspace can use `aws-smithy-json` 0.62.7, which fixes [RUSTSEC-2026-0661](https://rustsec.org/advisories/RUSTSEC-2026-0661).
 
 ## [0.1.34](https://github.com/awslabs/metrique/compare/metrique-v0.1.33...metrique-v0.1.34) - 2026-11-20
 
