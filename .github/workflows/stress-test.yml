@@ -27,4 +27,9 @@ jobs:
       - name: Install nextest
         uses: taiki-e/install-action@nextest
       - name: Run stress test
-        run: RUSTFLAGS="--cfg tokio_unstable" cargo nextest run --all-features --stress-duration '${{ inputs.duration_minutes || '60' }}m'
+        # `--all-features` can't be used: the metrics.rs version features are mutually exclusive.
+        # A single workspace-wide build can only use metrics-rs-025 (see the script).
+        run: |
+          RUSTFLAGS="--cfg tokio_unstable" cargo nextest run --workspace \
+            --features "$(scripts/features-with-metrics.sh --qualified metrics-rs-025)" \
+            --stress-duration '${{ inputs.duration_minutes || '60' }}m'

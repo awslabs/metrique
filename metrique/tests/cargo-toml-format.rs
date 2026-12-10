@@ -122,9 +122,11 @@ fn test_cargo_toml_format(
                 )
             });
 
+        // Crates with mutually exclusive features (metrics-rs-024 / metrics-rs-025) can't use
+        // `all-features`, so they list their features explicitly instead.
         assert!(
-            metadata.contains_key("all-features"),
-            "[package.metadata.docs.rs] in {} must have 'all-features' key",
+            metadata.contains_key("all-features") || metadata.contains_key("features"),
+            "[package.metadata.docs.rs] in {} must have an 'all-features' or 'features' key",
             toml_path.display()
         );
 

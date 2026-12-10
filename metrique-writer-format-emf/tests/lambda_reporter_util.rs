@@ -1,6 +1,6 @@
 use std::time::UNIX_EPOCH;
 
-use metrics_024::counter;
+use metrics_025::counter;
 use metrique_timesource::{TimeSource, fakes::StaticTimeSource};
 
 pub async fn perform_test(get: impl FnOnce() -> String) {

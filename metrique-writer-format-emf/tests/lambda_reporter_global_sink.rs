@@ -14,7 +14,7 @@ async fn test_lambda_reporter_global_sink() {
     let handle = MySink::attach_to_stream(
         Emf::no_validations("MyNS".to_string(), vec![vec![]]).output_to(sink_),
     );
-    metrique_metricsrs::lambda_reporter::install_reporter_to_sink::<dyn metrics_024::Recorder, _, _>(
+    metrique_metricsrs::lambda_reporter::install_reporter_to_sink::<dyn metrics_025::Recorder, _, _>(
         MySink::sink(),
         handle,
     );

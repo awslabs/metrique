@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - *(metrique-writer)* `IMMEDIATE_FLUSH_METRICS` is now re-exported from `metrique_writer::sink`, matching `BACKGROUND_QUEUE_METRICS`.
+- *(metrique)*, *(metrique-writer)*, *(metrique-metricsrs)* Support for `metrics` 0.25 through a new `metrics-rs-025` feature ([#438](https://github.com/awslabs/metrique/issues/438)). It is mutually exclusive with `metrics-rs-024`: enabling both is a compile error. In `metrique-writer` and `metrique-metricsrs`, both enable a new `metrics-rs` feature, which is for internal use: enabling it without a version is a compile error. Pass `dyn metrics::Recorder` as the version witness as before. With 0.25, keys with a repeated label key compare equal when their labels differ only in order, following [metrics 0.25](https://github.com/metrics-rs/metrics/blob/metrics-v0.25.0/metrics/RELEASES.md#0250---2026-11-30).
 
 ### Changed
 
@@ -17,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(metrique)* `metrique` no longer enables `metrique-writer/metrics-rs-024`. To use the `metrics.rs` bridge through `metrique::writer::sink`, enable `metrique/metrics-rs-024`.
 - *(metrique-aggregation)*, *(metrique-service-metrics)*, *(metrique-writer-format-emf)*, *(metrique-writer-format-json)*: these crates no longer enable `metrique-writer/metrics-rs-024`. If you call the bridge APIs listed above and were getting the feature through one of these crates, enable it on your own `metrique-writer` or `metrique` dependency.
 - The minimum supported Rust version of every crate is now 1.91.1 (was 1.91.0), so the workspace can use `aws-smithy-json` 0.62.7, which fixes [RUSTSEC-2026-0661](https://rustsec.org/advisories/RUSTSEC-2026-0661).
+- *(metrique)* `metrique/metrics-rs-024` now only configures `metrique-metricsrs` when `metrics-rs-bridge` is also enabled. Previously it compiled `metrique-metricsrs` without exporting it.
+- *(metrique-writer)* `metrics-rs-024` no longer pulls in `metrics-util` 0.20, which was only used by tests.
+- *(metrique-metricsrs)* Enabling `metrics-rs-024` or `metrics-rs-025` now also enables the same feature on `metrique-writer`, so the two crates can't be built against different `metrics` versions.
+
+### Fixed
+
+- *(metrique-writer)* Building with `--no-default-features` no longer fails: `tracing` is now a regular dependency because `FlushImmediately` uses it without the `background-queue` feature.
 
 ## [0.1.34](https://github.com/awslabs/metrique/compare/metrique-v0.1.33...metrique-v0.1.34) - 2026-11-20
 

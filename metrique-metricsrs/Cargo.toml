@@ -13,7 +13,13 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(metrique_require_explicit_
 
 [features]
 default = ["background-queue"]
-metrics-rs-024 = [ "dep:metrics_024", "dep:metrics-util_020" ]
+# Enable exactly one version: `metrics-rs-024` and `metrics-rs-025` are mutually exclusive
+# (see src/metrics_rs.rs). Each also selects the same version in metrique-writer, so the two
+# crates can't be built against different versions.
+metrics-rs-024 = [ "metrics-rs", "dep:metrics_024", "dep:metrics-util_020", "metrique-writer/metrics-rs-024" ]
+metrics-rs-025 = [ "metrics-rs", "dep:metrics_025", "dep:metrics-util_021", "metrique-writer/metrics-rs-025" ]
+# Internal: enabled by every version feature above. Gate version-independent code on this.
+metrics-rs = []
 background-queue = [ "metrique-writer/background-queue" ]
 test-util = []
 # Required to allow docs to use links to tracing-appender
@@ -24,6 +30,8 @@ histogram = { workspace = true }
 pin-project = { workspace = true }
 metrics_024 = { workspace = true, optional = true }
 metrics-util_020 = { workspace = true, optional = true }
+metrics_025 = { workspace = true, optional = true }
+metrics-util_021 = { workspace = true, optional = true, features = ["registry"] }
 metrique-writer-core = { workspace = true }
 metrique-writer = { workspace = true }
 metrique-timesource = { workspace = true }
@@ -47,13 +55,15 @@ metrique-timesource = { workspace = true, features = [
 metrique-writer = { workspace = true, features = ["test-util"] }
 metrique-writer-core = { workspace = true, features = ["private-test-util"] }
 metrique-writer-format-emf = { path = "../metrique-writer-format-emf" }
-metrique-metricsrs = { path = ".", features = ["metrics-rs-024", "test-util"] }
+metrique-metricsrs = { path = ".", features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "test-util"] }
 rand = { workspace = true }
 rstest = { workspace = true }
 
 [package.metadata.docs.rs]
-all-features = true
+# Not `all-features`: metrics-rs-024 and metrics-rs-025 are mutually exclusive. Documents the
+# bridge with metrics 0.25; also omits test-only `_shuttle` and deprecated feature aliases.
+features = ["background-queue", "metrics-rs-025", "private-test-util", "test-util"]
 targets = ["x86_64-unknown-linux-gnu"]
 rustdoc-args = ["--cfg", "docsrs"]
 cargo-args = ["-Zunstable-options", "-Zrustdoc-scrape-examples"]

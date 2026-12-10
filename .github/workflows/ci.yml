@@ -27,14 +27,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
       - uses: Swatinem/rust-cache@v2
       - name: Run clippy check
         id: cargoClippy
         shell: bash
-        run: RUSTFLAGS="--cfg tokio_unstable" cargo clippy --workspace --all-features -- -D warnings
+        # `--all-features` can't be used: the metrics.rs version features are mutually
+        # exclusive. Run once per version with every other feature enabled.
+        run: |
+          for version in $(scripts/features-with-metrics.sh --versions); do
+            RUSTFLAGS="--cfg tokio_unstable" cargo hack clippy --workspace --ignore-unknown-features \
+              --features "$(scripts/features-with-metrics.sh "$version")" -- -D warnings
+          done
 
   build:
-    name: Build
+    name: Build (${{ matrix.toolchain }}, ${{ matrix.features.name }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -48,10 +57,19 @@ jobs:
           - "1.91.1" # Current MSRV
           - stable
           - nightly
-        flags:
-          - "--all-features"
-          - "--no-default-features"
-          - "" # default features
+        features:
+          # `--all-features` can't be used: the metrics.rs version features are mutually
+          # exclusive. Each of these entries builds every package with all of its features and
+          # one metrics.rs version. Add an entry when adding a version.
+          - name: all features, metrics-rs-024
+            metrics-rs: metrics-rs-024
+          - name: all features, metrics-rs-025
+            metrics-rs: metrics-rs-025
+          # Keep this name: the branch ruleset requires "Build (<MSRV>, --no-default-features)".
+          - name: --no-default-features
+            flags: "--no-default-features"
+          - name: default features
+            flags: ""
     env:
       RUST_BACKTRACE: 1
     steps:
@@ -60,7 +78,42 @@ jobs:
         uses: ./.github/actions/rust-build
         with:
           toolchain: ${{ matrix.toolchain }}
-          flags: ${{ matrix.flags }}
+          flags: ${{ matrix.features.flags }}
+          all-features-with-metrics-rs: ${{ matrix.features.metrics-rs }}
+
+  feature-combinations:
+    # Compiles feature combinations the build matrix doesn't, so a `cfg` gate that's wrong for
+    # one of them (for example, code gated on metrics-rs-024 alone that 0.25 also needs) fails
+    # here.
+    name: Feature combinations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - uses: Swatinem/rust-cache@v2
+      - name: Check each feature on its own
+        # Also checks `--no-default-features` and the default features of every package. Skips
+        # deprecated aliases and the internal `metrics-rs` feature, which is an error on its own.
+        run: |
+          RUSTFLAGS="--cfg tokio_unstable" cargo hack check --workspace --each-feature \
+            --exclude-all-features --exclude-features metrics-rs,metrics_rs_024,background_queue,tracing_subscriber_03
+      - name: Check pairs of features in the crates with a metrics.rs bridge
+        run: |
+          versions=$(scripts/features-with-metrics.sh --versions)
+          RUSTFLAGS="--cfg tokio_unstable" cargo hack check \
+            -p metrique -p metrique-writer -p metrique-metricsrs \
+            --feature-powerset --depth 2 --exclude-all-features \
+            --mutually-exclusive-features "${versions// /,}" \
+            --exclude-features metrics-rs,metrics_rs_024,background_queue,tracing_subscriber_03
+      - name: Run doctests with each metrics.rs version
+        run: |
+          for version in $(scripts/features-with-metrics.sh --versions); do
+            RUSTFLAGS="--cfg tokio_unstable" cargo test --doc \
+              -p metrique -p metrique-writer -p metrique-metricsrs --features "$version"
+          done
 
   shuttle:
     name: Shuttle concurrency tests
@@ -130,7 +183,12 @@ jobs:
           tool: cargo-hack,cargo-minimal-versions
       - uses: Swatinem/rust-cache@v2
       - name: Check with minimal direct dependency versions
-        run: cargo minimal-versions check --workspace --ignore-private --all-features --direct
+        # Once per metrics.rs version, since they are mutually exclusive.
+        run: |
+          for version in $(scripts/features-with-metrics.sh --versions); do
+            cargo minimal-versions check --workspace --ignore-private --direct \
+              --ignore-unknown-features --features "$(scripts/features-with-metrics.sh "$version")"
+          done
 
   # Single aggregating check so branch protection only needs to require "CI Pass"
   # instead of naming every individual job. This job fails if any of its
@@ -142,6 +200,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
       - uses: Swatinem/rust-cache@v2
       - name: Check Value impls define SHAPE/UNIT and ValueWriter impls define values/object
         # This cfg strips the defaults off `Value::SHAPE`, `Value::UNIT`, `ValueWriter::values`,
@@ -154,17 +215,22 @@ jobs:
         # don't yet provide SHAPE/UNIT. RUSTFLAGS propagates to all crates
         # including dependencies, so we check metrique-util separately without
         # that feature. Remove this workaround once tokio-metrics adds the consts.
+        #
+        # `--all-features` can't be used: the metrics.rs version features are mutually
+        # exclusive, so check once per version.
         run: |
-          RUSTFLAGS="--cfg metrique_require_explicit_impls --cfg tokio_unstable" \
-            cargo check --workspace --all-features \
-            --exclude metrique-util
+          for version in $(scripts/features-with-metrics.sh --versions); do
+            RUSTFLAGS="--cfg metrique_require_explicit_impls --cfg tokio_unstable" \
+              cargo hack check --workspace --exclude metrique-util --ignore-unknown-features \
+              --features "$(scripts/features-with-metrics.sh "$version")"
+          done
           RUSTFLAGS="--cfg metrique_require_explicit_impls --cfg tokio_unstable" \
             cargo check -p metrique-util --features state,pending-sink,sysinfo-bridge
 
   ci-pass:
     name: CI Pass
     runs-on: ubuntu-latest
-    needs: [fmt, clippy, build, shuttle, docs-rs, fuzz, value-consts, internal-dep-floors, minimal-versions]
+    needs: [fmt, clippy, build, feature-combinations, shuttle, docs-rs, fuzz, value-consts, internal-dep-floors, minimal-versions]
     if: always()
     steps:
       - run: |
