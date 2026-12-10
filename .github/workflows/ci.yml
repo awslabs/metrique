@@ -44,7 +44,8 @@ jobs:
           # 1.87 - `extend_from_string`
           # 1.88 - darling 0.23
           # 1.91 - required for const TypeId::of
-          - "1.91.0" # Current MSRV
+          # 1.91.1 - aws-smithy-json 0.62.7 (RUSTSEC-2026-0661)
+          - "1.91.1" # Current MSRV
           - stable
           - nightly
         flags:

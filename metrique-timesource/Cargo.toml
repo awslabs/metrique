@@ -2,7 +2,7 @@
 name = "metrique-timesource"
 version = "0.1.11"
 edition = "2024"
-rust-version = "1.91" # See .github/workflows/ci.yml
+rust-version = "1.91.1" # See .github/workflows/ci.yml
 license = "Apache-2.0"
 description = "Utilities for mocking Instant and SystemTime (part of metrique)"
 repository = "https://github.com/awslabs/metrique"

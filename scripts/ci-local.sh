@@ -21,7 +21,7 @@ echo "→ Running shuttle tests..."
 ./scripts/test-shuttle.sh || { echo "FAILED: ./scripts/test-shuttle.sh"; exit 1; }
 
 # Build and test matrix
-for toolchain in 1.91.0 stable nightly; do
+for toolchain in 1.91.1 stable nightly; do
     for flags in "--all-features" "--no-default-features" ""; do
         echo "→ Building with $toolchain ${flags:-default-features}..."
 
