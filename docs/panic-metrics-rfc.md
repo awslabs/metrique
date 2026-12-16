@@ -1,13 +1,13 @@
 # RFC: Recording panics as metrics
 
-> Status: RFC, docs only. No code has been written yet.
+> Status: implemented in `metrique-util` behind the `panic-metrics` feature.
 >
 > Applies to: `metrique-util`
 
 This RFC proposes a `panic-metrics` feature for `metrique-util`. It turns a
 panic into a metrics entry and writes that entry to the sink the application
-already uses. An application can let the feature set the panic hook, or call
-it from a hook it owns. It does not decide what the process does after a panic.
+already uses. The feature sets the panic hook, and an application with its own
+hook wraps it. It does not decide what the process does after a panic.
 
 ## Why this feature and What this feature does
 
@@ -36,7 +36,8 @@ This RFC introduces these new items.
   time limit, whether to keep the panic message, and the fixed fields of the
   entry.
 - `PanicRecorderError`: the error `PanicRecorderBuilder::build` returns when it
-  cannot make a recorder, such as when no sink was set.
+  cannot make a recorder: no sink was set, or a field name is empty or used
+  twice.
 - `PanicMetrics`: a metrics struct for one panic. This is what ends up in the
   sink.
 - `PanicMessage`: an enum that sets whether the panic message is recorded, and
@@ -76,18 +77,23 @@ If your application attaches its sink to a different global, use
 when a panic happens, so the recorder can be built before or after the sink is
 attached.
 
-If your application sets its own panic hook, call `record` from it instead of
-`install`. You choose the order against your other work.
+If your application needs its own panic hook, call `install` first, then set
+your hook and wrap the one `std::panic::take_hook` returns. That hook is the
+recorder's: it records the panic, then calls the hook set before `install`.
+Your wrapper decides whether its own work runs before or after it.
 
 ```rust
-let recorder = PanicRecorder::builder().sink(my_sink.boxed()).build()?;
+PanicRecorder::default().install();
 
-let previous = std::panic::take_hook();
+let recorder_hook = std::panic::take_hook();
 std::panic::set_hook(Box::new(move |info| {
-    recorder.record(info);
-    previous(info);
+    // your work here, before or after
+    recorder_hook(info);
 }));
 ```
+
+An application that does not want any earlier hook called can call `record`
+from its own hook instead of `install`.
 
 ## How a panic becomes an entry
 
@@ -126,16 +132,19 @@ can turn it into an entry and write it to a sink like any other.
 `PanicCount` is the metric. Every other field is a property, so it can be
 searched in logs without adding metric cardinality. This holds in any format.
 
-In EMF, the entry also has one dimension, by default `Operation` with the value
+In EMF, the entry also has one dimension, by default `Event` with the value
 `Panic`. Both the name and the value can be changed with
-`PanicRecorderBuilder::dimension`. A dimension is a field whose name is also
+`PanicRecorderBuilder::dimension`. The default is `Event` rather than
+`Operation` because a panic is not an operation, and servers such as smithy-rs
+already write the operation name under their own property. A dimension is a field whose name is also
 listed under `Dimensions`, as in the example below. Other formats ignore the
-dimension and write `Operation` as a plain property.
+dimension and write `Event` as a plain property.
 
 The fields in v1 are `PanicCount` (always 1), `Location` (file, line, column),
 `Thread` (the thread name, if it has one) and `Message` (the panic message,
 cut to a maximum length). Only the panic message is recorded. There is no
-backtrace in v1.
+backtrace in v1. A panic whose payload is not a string, such as one from
+`std::panic::panic_any`, has no `Message` field.
 
 An entry written as EMF looks like this:
 
@@ -145,14 +154,14 @@ An entry written as EMF looks like this:
     "CloudWatchMetrics": [
       {
         "Namespace": "MyService",
-        "Dimensions": [["Operation"]],
+        "Dimensions": [["Event"]],
         "Metrics": [{ "Name": "PanicCount" }]
       }
     ],
     "Timestamp": 1797281675979
   },
   "PanicCount": 1,
-  "Operation": "Panic",
+  "Event": "Panic",
   "Location": "src/main.rs:10:5",
   "Thread": "main",
   "Message": "boom"
@@ -169,7 +178,8 @@ There are two ways to add fields to the panic entry.
 
 For fields that are the same on every panic, such as the deployment stage, use
 `static_field` on the builder. The field is written on every entry as a
-property.
+property. `build` returns an error if a static field or the dimension has an
+empty name, or a name already used by another field.
 
 ```rust
 PanicRecorder::builder()
@@ -181,9 +191,12 @@ PanicRecorder::builder()
 
 For fields that depend on the application's own types, build the entry yourself.
 `PanicMetrics` can be flattened into your own metrics struct with
-`#[metrics(flatten)]`, like any other metrics struct. Your struct then owns the
-entry, and you append it to the sink as usual. `PanicMetrics::from_hook_info`
-fills in the fields from the panic.
+`#[metrics(flatten)]`, like any other metrics struct. `PanicMetrics::from_hook_info`
+fills in the fields from the panic. This path bypasses `record`, so you write
+your own panic hook, append the entry, and do your own flush and timeout. The
+parent struct must not set `emf::dimension_sets`, because the panic entry
+already sets its dimension. If you only need fixed fields, use `static_field`
+with `install` instead, which needs no custom hook.
 
 ```rust
 #[metrics(rename_all = "PascalCase")]
@@ -205,8 +218,15 @@ started with `std::thread::Builder::spawn`, which returns an error instead of
 panicking. If it cannot start, `record` skips the wait.
 
 If the sink does not flush within the time limit, the panicking thread stops
-waiting and carries on. The entry may be lost. When this happens the recorder
-logs a warning through `tracing`, so that lost panic entries are visible.
+waiting and carries on. The entry may be lost, and the helper thread is left
+waiting on the flush. The recorder logs a warning through `tracing`, so that
+lost panic entries are visible. It logs a different warning if the flush itself
+panics. A panic on the helper thread is not recorded, so a failing sink cannot
+cause a loop.
+
+The helper thread has no async runtime, so a sink whose flush needs one may not
+finish in time. Appending the entry runs on the panicking thread and is not
+covered by the time limit.
 
 ## Enabling the feature
 
@@ -222,12 +242,13 @@ The feature pulls in `metrique` with its `service-metrics` feature, for
 Both are already optional dependencies of `metrique-util`. The flush wait uses
 only the standard library.
 
-## Proposed API
+## API
 
 ```rust
 /// Records panics as metrics entries on a sink.
 ///
-/// Build one with `PanicRecorder::builder()`.
+/// Build one with `PanicRecorder::default()` or `PanicRecorder::builder()`,
+/// then call `install`.
 pub struct PanicRecorder { /* private fields */ }
 
 impl Default for PanicRecorder {
@@ -243,22 +264,21 @@ impl PanicRecorder {
     /// any other settings, then call `build`.
     pub fn builder() -> PanicRecorderBuilder;
 
-    /// Record one panic: build an entry from `info`, append it to the sink, and
-    /// wait for the sink to flush, up to the flush timeout.
-    /// Call this from your own panic hook.
+    /// Record one panic: build an entry from `info`, append it, and wait up to
+    /// the flush timeout for the sink to flush. Prefer `install`. Call this
+    /// from your own hook only if you do not want any earlier hook called.
     pub fn record(&self, info: &PanicHookInfo<'_>);
 
-    /// Set a panic hook that calls `record`, then calls the hook that was set
-    /// before this one. Call it once, early in `main`. Each call adds another
-    /// hook, so calling it twice records each panic twice.
+    /// Set a panic hook that calls `record`, then the hook that was set before
+    /// it. Call once, early in `main`. Each call adds a hook, so two calls
+    /// record each panic twice. To add your own hook, wrap this one afterwards.
     pub fn install(self);
 }
 
 /// Settings for a `PanicRecorder`.
 ///
-/// Defaults: wait up to 2 seconds for the flush, keep the first 512 characters
-/// of the panic message, and use the dimension `Operation` with the value
-/// `Panic`. A sink is required.
+/// Defaults: 2 second flush timeout, first 512 characters of the message,
+/// dimension `Event=Panic`. A sink is required.
 pub struct PanicRecorderBuilder { /* private */ }
 
 impl PanicRecorderBuilder {
@@ -280,17 +300,17 @@ impl PanicRecorderBuilder {
     /// Default `PanicMessage::include_chars(512)`.
     pub fn message_capture(self, message: PanicMessage) -> Self;
 
-    /// The entry's one dimension, with this name and value.
-    /// Default `("Operation", "Panic")`.
+    /// The entry's EMF dimension. Default `("Event", "Panic")`.
+    /// Other formats write it as a plain property.
     pub fn dimension(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
     /// A property written on every entry, with a fixed value that is chosen
     /// when the recorder is built. Use it for values such as the deployment stage.
     pub fn static_field(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
-    /// Finish building. Returns an error if no sink was set, so the caller can
-    /// handle it at startup. A `global_sink` counts as set, even if nothing is
-    /// attached to it yet.
+    /// Finish building. Fails if no sink was set, or if a dimension or static
+    /// field name is empty or used twice (including the built-in field names).
+    /// A `global_sink` counts as set, even if nothing is attached to it yet.
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError>;
 }
 
@@ -299,6 +319,9 @@ impl PanicRecorderBuilder {
 pub enum PanicRecorderError {
     /// No sink was set. Call `sink` or `global_sink` on the builder.
     MissingSink,
+    /// A dimension or static field name is empty or already in use.
+    #[non_exhaustive]
+    InvalidFieldName { name: String },
 }
 
 /// Whether to record the panic message.
@@ -324,7 +347,8 @@ impl PanicMessage {
 pub struct PanicMetrics { /* the dimension and static fields are carried as entry configuration */ }
 impl PanicMetrics {
     /// Build the entry for one panic from the hook's `info`, using the settings
-    /// of `recorder`. Use this to flatten the entry into your own metrics struct.
+    /// of `recorder`. It does not append or flush the entry; see "Adding your
+    /// own fields".
     pub fn from_hook_info(info: &PanicHookInfo<'_>, recorder: &PanicRecorder) -> Self;
 }
 ```
@@ -339,10 +363,11 @@ Most applications want one call, so `install` sets the hook and chains to the
 previous one. This avoids the easy mistakes: forgetting to call the previous
 hook, or calling it before the entry is written.
 
-Some applications already own their panic hook and want to choose the order, or
-to do other work in it. For them, `record` is the same recording without the
-hook. `install` is `record` plus `take_hook` and `set_hook`, so the two cannot
-differ in what they write.
+Applications that need their own hook call `install` first and wrap the
+recorder's hook, so they still choose the order of their own work. `record` is
+for an application that does not want any earlier hook called. `install` is
+`record` plus `take_hook` and `set_hook`, so the two cannot differ in what they
+write.
 
 `install` takes `self` and returns nothing. The standard library cannot remove a
 hook once another has been set after it, so v1 has no handle with enable and
