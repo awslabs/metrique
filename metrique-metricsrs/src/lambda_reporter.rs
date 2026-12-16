@@ -24,8 +24,10 @@
 //!
 //! ## Basic Example
 //!
-//! ```
-//! # use metrics_024 as metrics;
+#![cfg_attr(feature = "metrics-rs", doc = "```")]
+#![cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+//! # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+//! # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 //! # use metrique_writer_format_emf::Emf;
 //! # use metrique_writer::IoStreamError;
 //! # use metrique_metricsrs::lambda_reporter;
@@ -196,8 +198,10 @@ impl<W: io::Write, F: Fn() -> W> io::Write for BufferingStdoutWriter<W, F> {
 /// tearing.
 ///
 /// For example:
-/// ```
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// # use metrique_writer_format_emf::Emf;
 /// # use metrique_writer::IoStreamError;
 /// # use metrique_metricsrs::lambda_reporter;
@@ -238,8 +242,10 @@ pub fn install_reporter_to_writer<
 /// metrics are outputted to the same metrics.rs version your code is emitting to.
 ///
 /// For example:
-/// ```no_run
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```no_run")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// # use metrique_writer_format_emf::Emf;
 /// # use metrique_writer::{IoStreamError, FormatExt};
 /// # use metrique_writer::{GlobalEntrySink, AttachGlobalEntrySinkExt};
@@ -288,8 +294,10 @@ pub fn install_reporter_to_sink<
 ///
 /// for example:
 ///
-/// ```
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// # use metrique_writer_format_emf::Emf;
 /// # use metrique_writer::IoStreamError;
 /// # use metrique_metricsrs::lambda_reporter;

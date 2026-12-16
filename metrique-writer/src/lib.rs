@@ -5,6 +5,9 @@
 #![doc = include_str!("../README.md")]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "metrics-rs")]
+mod metrics_rs;
+
 pub use metrique_writer_core::entry::{BoxEntry, Entry, EntryConfig, EntryWriter};
 pub use metrique_writer_core::global::GlobalEntrySink;
 pub use metrique_writer_core::sink::{AnyEntrySink, BoxEntrySink, EntrySink};

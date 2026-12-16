@@ -61,7 +61,12 @@ deterministic concurrency tests behind an optional `_shuttle` feature and
 ## Finishing Up
 When instructed to "finish up", follow this process:
 1. Run `cargo +nightly fmt --all` to format all code
-2. Run `cargo clippy --workspace --all-features -- -D warnings` and fix all errors
+2. Run clippy for each metrics.rs version and fix all errors. `--all-features` doesn't work because the metrics.rs version features (`metrics-rs-024`, `metrics-rs-025`) are mutually exclusive:
+   ```bash
+   for version in $(scripts/features-with-metrics.sh --versions); do
+     cargo hack clippy --workspace --ignore-unknown-features --features "$(scripts/features-with-metrics.sh "$version")" -- -D warnings
+   done
+   ```
 3. Fix any small issues found. For big issues, confirm with the user first
 4. Amend changes into the most recent commit: `git add -A && git commit --amend --no-edit`
 5. Push: `git push --force-with-lease`

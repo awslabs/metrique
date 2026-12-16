@@ -12,7 +12,7 @@ use metrique_writer_core::{
 
 use crate::{Entry, EntryIoStreamExt, EntrySink, rate_limit::rate_limited};
 
-#[cfg(feature = "metrics-rs-024")]
+#[cfg(feature = "metrics-rs")]
 use super::metrics::{BackgroundQueueMetricsRsObserver, LocalRecorderVersion};
 use super::metrics::{DescribedMetric, GlobalRecorderVersion, MetricsRsType, MetricsRsUnit};
 use super::observer::{BackgroundQueueEvent, BackgroundQueueObserver};
@@ -170,10 +170,12 @@ impl BackgroundQueueBuilder {
     /// For example (assuming you already have a [`metrics::Recorder`] named `recorder`
     /// and an [`EntryIoStream`] named `stream`):
     ///
-    /// [`metrics::Recorder`]: metrics_024::Recorder
+    /// [`metrics::Recorder`]: https://docs.rs/metrics/latest/metrics/trait.Recorder.html
     /// ```
-    /// # use metrics_024 as metrics;
-    /// # use metrics_util_020 as metrics_util;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_util_020 as metrics_util;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_util_021 as metrics_util;
     /// # use std::sync::{Arc, Mutex};
     /// # use metrique_writer::{AnyEntrySink, Entry, GlobalEntrySink};
     /// # use metrique_writer::sink::{BackgroundQueue, BackgroundQueueBuilder};
@@ -215,7 +217,8 @@ impl BackgroundQueueBuilder {
     /// Using [metrique_metricsrs] works to emit the metrics to the same background queue:
     ///
     /// ```
-    /// # use metrics_024 as metrics;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
     /// # use std::sync::{Arc, Mutex};
     /// # use metrique_writer::{AnyEntrySink, Entry, FormatExt, GlobalEntrySink};
     /// # use metrique_writer::sink::{BackgroundQueue, BackgroundQueueBuilder};
@@ -265,7 +268,7 @@ impl BackgroundQueueBuilder {
     /// ```
     ///
     /// [metrique_metricsrs]: https://docs.rs/metrique_metricsrs
-    #[cfg(feature = "metrics-rs-024")]
+    #[cfg(feature = "metrics-rs")]
     #[allow(private_bounds)]
     pub fn metrics_recorder_global<V: GlobalRecorderVersion + ?Sized>(mut self) -> Self {
         self.observer = Some(Box::new(BackgroundQueueMetricsRsObserver(V::recorder())));
@@ -289,10 +292,12 @@ impl BackgroundQueueBuilder {
     /// To get a recorder, you can find a third-party [`metrics::Recorder`] compatible with your
     /// format, or implement the trait yourself.
     ///
-    /// [`metrics::Recorder`]: metrics_024::Recorder
+    /// [`metrics::Recorder`]: https://docs.rs/metrics/latest/metrics/trait.Recorder.html
     /// ```
-    /// # use metrics_024 as metrics;
-    /// # use metrics_util_020 as metrics_util;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_util_020 as metrics_util;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_util_021 as metrics_util;
     /// # use std::sync::{Arc, Mutex};
     /// # use metrique_writer::{Entry, GlobalEntrySink};
     /// # use metrique_writer::sink::{BackgroundQueue, BackgroundQueueBuilder};
@@ -327,7 +332,7 @@ impl BackgroundQueueBuilder {
     /// #     u.is_some() && d.is_some()
     /// # }))
     /// ```
-    #[cfg(feature = "metrics-rs-024")]
+    #[cfg(feature = "metrics-rs")]
     #[allow(private_bounds)]
     pub fn metrics_recorder_local<V: LocalRecorderVersion<R> + ?Sized, R>(
         mut self,
@@ -861,9 +866,10 @@ impl<S: EntryIoStream, E: Entry> Receiver<S, E> {
 ///
 /// [metrique_metricsrs]: https://docs.rs/metrique_metricsrs
 ///
-#[cfg_attr(feature = "metrics-rs-024", doc = "```no_run")]
-#[cfg_attr(not(feature = "metrics-rs-024"), doc = "```ignore")]
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```no_run")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// metrique_writer::sink::describe_sink_metrics::<dyn metrics::Recorder>();
 /// ```
 #[allow(private_bounds)]
@@ -919,6 +925,8 @@ mod tests {
     use metrique_writer_core::test_stream::{TestEntry, TestStream};
 
     use super::*;
+    #[cfg(feature = "metrics-rs")]
+    use crate::metrics_rs::{self as metrics, util as metrics_util};
 
     #[cfg(not(all(shuttle, feature = "_shuttle")))]
     #[test]
@@ -1334,17 +1342,17 @@ mod tests {
     #[test]
     fn flush_simple() {
         // this test also tests the metric recorder, since I'll rather not duplicate it
-        #[cfg(feature = "metrics-rs-024")]
+        #[cfg(feature = "metrics-rs")]
         let mut recorder = None;
         test_all_queues! {
             |builder| (|builder: BackgroundQueueBuilder| {
                 #[allow(unused_mut)]
                 let mut builder = builder.capacity(10);
-                #[cfg(feature = "metrics-rs-024")]
+                #[cfg(feature = "metrics-rs")]
                 {
-                    recorder = Some(Arc::new(metrics_util_020::debugging::DebuggingRecorder::new()));
-                    metrics_024::with_local_recorder(recorder.as_ref().unwrap(), || describe_sink_metrics::<dyn metrics_024::Recorder>());
-                    builder = builder.metrics_recorder_local::<dyn metrics_024::Recorder, _>(recorder.clone().unwrap()).metric_name("my_queue");
+                    recorder = Some(Arc::new(metrics_util::debugging::DebuggingRecorder::new()));
+                    metrics::with_local_recorder(recorder.as_ref().unwrap(), || describe_sink_metrics::<dyn metrics::Recorder>());
+                    builder = builder.metrics_recorder_local::<dyn metrics::Recorder, _>(recorder.clone().unwrap()).metric_name("my_queue");
                 }
                 builder
             })(builder),
@@ -1380,26 +1388,26 @@ mod tests {
                 assert!(output.lock().unwrap().values_flushed > 0);
                 assert_eq!(output.lock().unwrap().values, vec![1u64, 2, 10]);
                 handle.shut_down();
-                #[cfg(feature = "metrics-rs-024")]
+                #[cfg(feature = "metrics-rs")]
                 {
-                    use metrics_util_020::MetricKind::*;
-                    use metrics_util_020::debugging::DebugValue;
-                    use metrics_024::Unit;
+                    use metrics_util::MetricKind::*;
+                    use metrics_util::debugging::DebugValue;
+                    use metrics::Unit;
                     let snapshot = recorder.as_ref().unwrap().snapshotter().snapshot().into_hashmap();
                     let key = |kind, name: &'static str| {
-                        metrics_util_020::CompositeKey::new(kind, metrics_024::Key::from_static_parts(name, const { &[metrics_024::Label::from_static_parts("sink", "my_queue")] }))
+                        metrics_util::CompositeKey::new(kind, metrics::Key::from_static_parts(name, const { &[metrics::Label::from_static_parts("sink", "my_queue")] }))
                     };
                     assert_eq!(
                         snapshot[&key(Counter, "metrique_metrics_emitted")],
-                        (Some(Unit::Count), Some(metrics_024::SharedString::from("Number of metrics emitted from this queue")), DebugValue::Counter(3)),
+                        (Some(Unit::Count), Some(metrics::SharedString::from("Number of metrics emitted from this queue")), DebugValue::Counter(3)),
                     );
                     assert_eq!(
                         snapshot[&key(Counter, "metrique_io_errors")],
-                        (Some(Unit::Count), Some(metrics_024::SharedString::from("Number of IO errors when emitting from this queue")), DebugValue::Counter(0)),
+                        (Some(Unit::Count), Some(metrics::SharedString::from("Number of IO errors when emitting from this queue")), DebugValue::Counter(0)),
                     );
                     assert_eq!(
                         snapshot[&key(Counter, "metrique_validation_errors")],
-                        (Some(Unit::Count), Some(metrics_024::SharedString::from("Number of metric validation errors when emitting from this queue")), DebugValue::Counter(0)),
+                        (Some(Unit::Count), Some(metrics::SharedString::from("Number of metric validation errors when emitting from this queue")), DebugValue::Counter(0)),
                     );
                     assert!(!snapshot.contains_key(&key(Counter, "metrique_queue_overflows")));
                     let (idle_percent_unit, idle_percent_desc, idle_percent_hist) = &snapshot[&key(Histogram, "metrique_idle_percent")];
@@ -1430,17 +1438,17 @@ mod tests {
 
     #[test]
     fn flush_never_empty() {
-        #[cfg(feature = "metrics-rs-024")]
+        #[cfg(feature = "metrics-rs")]
         let mut recorder = None;
         const QUEUE_SIZE: usize = 100;
         test_all_queues! {
             |builder| (|builder: BackgroundQueueBuilder| {
                 #[allow(unused_mut)]
                 let mut builder = builder.capacity(QUEUE_SIZE);
-                #[cfg(feature = "metrics-rs-024")]
+                #[cfg(feature = "metrics-rs")]
                 {
-                    recorder = Some(Arc::new(metrics_util_020::debugging::DebuggingRecorder::new()));
-                    builder = builder.metrics_recorder_local::<dyn metrics_024::Recorder, _>(recorder.clone().unwrap()).metric_name("my_queue");
+                    recorder = Some(Arc::new(metrics_util::debugging::DebuggingRecorder::new()));
+                    builder = builder.metrics_recorder_local::<dyn metrics::Recorder, _>(recorder.clone().unwrap()).metric_name("my_queue");
                 }
                 builder
             })(builder),
@@ -1463,18 +1471,18 @@ mod tests {
                 let mut i = 0;
                 let mut other_flush = None;
                 let check_metrics = || {
-                    #[cfg(feature = "metrics-rs-024")]
+                    #[cfg(feature = "metrics-rs")]
                     {
-                        use metrics_util_020::MetricKind::Histogram;
+                        use metrics_util::MetricKind::Histogram;
                         // in theory the queue reaches the size of QUEUE_SIZE in all cases, but I am a little bit afraid
                         // of race conditions that make it not monitorined at its largest causing flakiness.
                         let mut have_queue_size_at_least_half = false;
                         let snapshot = recorder.as_ref().unwrap().snapshotter().snapshot().into_hashmap();
                         let key = |kind, name: &'static str| {
-                            metrics_util_020::CompositeKey::new(kind, metrics_024::Key::from_static_parts(name, const { &[metrics_024::Label::from_static_parts("sink", "my_queue")] }))
+                            metrics_util::CompositeKey::new(kind, metrics::Key::from_static_parts(name, const { &[metrics::Label::from_static_parts("sink", "my_queue")] }))
                         };
                         // [avoid flakiness due to missing metrics because of tests]
-                        let (_, _, metrics_util_020::debugging::DebugValue::Histogram(queue_len)) = &snapshot[&key(Histogram, "metrique_queue_len")] else {
+                        let (_, _, metrics_util::debugging::DebugValue::Histogram(queue_len)) = &snapshot[&key(Histogram, "metrique_queue_len")] else {
                             panic!("bad queue len")
                         };
                         if queue_len.iter().any(|q| q.0 > ((QUEUE_SIZE as f64) / 2.0)) {
@@ -1486,14 +1494,14 @@ mod tests {
                             }
                         }
                         // entries will be lost, since this test overfills the queue
-                        let (_unit, _descr, lost_count) = &snapshot[&key(metrics_util_020::MetricKind::Counter, "metrique_queue_overflows")];
+                        let (_unit, _descr, lost_count) = &snapshot[&key(metrics_util::MetricKind::Counter, "metrique_queue_overflows")];
                         match lost_count {
-                            metrics_util_020::debugging::DebugValue::Counter(c) if *c > 0 => {},
+                            metrics_util::debugging::DebugValue::Counter(c) if *c > 0 => {},
                             _ => panic!("bad lost count {lost_count:?}"),
                         };
                         have_queue_size_at_least_half
                     }
-                    #[cfg(not(feature = "metrics-rs-024"))]
+                    #[cfg(not(feature = "metrics-rs"))]
                     true
                 };
                 loop {

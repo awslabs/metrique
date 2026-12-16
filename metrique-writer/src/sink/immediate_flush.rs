@@ -10,7 +10,7 @@ use crate::{
     stream::{EntryIoStream, IoStreamError},
 };
 
-#[cfg(feature = "metrics-rs-024")]
+#[cfg(feature = "metrics-rs")]
 use super::metrics::FlushImmediatelyMetricsRsObserver;
 use super::{
     FlushWait,
@@ -77,14 +77,16 @@ impl FlushImmediatelyBuilder {
     /// For example (assuming you already have a [`metrics::Recorder`] named `recorder`
     /// and an [`EntryIoStream`] named `stream`).
     ///
-    /// [`metrics::Recorder`]: metrics_024::Recorder
+    /// [`metrics::Recorder`]: https://docs.rs/metrics/latest/metrics/trait.Recorder.html
     /// ```
-    /// # use metrics_024 as metrics;
-    /// # use metrics_util_020 as metrics_util;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_util_020 as metrics_util;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_util_021 as metrics_util;
     /// # use std::sync::{Arc, Mutex};
     /// # use metrique_writer::{Entry, GlobalEntrySink};
     /// # use metrique_writer::sink::{AnyEntrySink, FlushImmediately, FlushImmediatelyBuilder};
-    /// # use metrique_writer::sink::{describe_sink_metrics, global_entry_sink};
+    /// # use metrique_writer::sink::{describe_immediate_flush_metrics, global_entry_sink};
     /// # use metrique_writer::AttachGlobalEntrySink;
     /// # use metrics_util::debugging::DebugValue;
     /// # let recorder = Arc::new(metrics_util::debugging::DebuggingRecorder::new());
@@ -100,14 +102,14 @@ impl FlushImmediatelyBuilder {
     /// }
     ///
     /// metrics::set_global_recorder(recorder).unwrap();
-    /// describe_sink_metrics::<dyn metrics::Recorder>();
+    /// describe_immediate_flush_metrics::<dyn metrics::Recorder>();
     ///
     /// let sink = FlushImmediatelyBuilder::new()
     ///     .metrics_recorder_global::<dyn metrics::Recorder>()
     ///     .build::<MyMetrics, _>(stream);
     ///
     /// ```
-    #[cfg(feature = "metrics-rs-024")]
+    #[cfg(feature = "metrics-rs")]
     #[allow(private_bounds)]
     pub fn metrics_recorder_global<V: super::metrics::GlobalRecorderVersion + ?Sized>(
         mut self,
@@ -129,10 +131,12 @@ impl FlushImmediatelyBuilder {
     /// For example (assuming you already have a [`metrics::Recorder`] named `recorder`
     /// and an [`EntryIoStream`] named `stream`).
     ///
-    /// [`metrics::Recorder`]: metrics_024::Recorder
+    /// [`metrics::Recorder`]: https://docs.rs/metrics/latest/metrics/trait.Recorder.html
     /// ```
-    /// # use metrics_024 as metrics;
-    /// # use metrics_util_020 as metrics_util;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_util_020 as metrics_util;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_util_021 as metrics_util;
     /// # use std::sync::{Arc, Mutex};
     /// # use metrique_writer::{Entry, GlobalEntrySink};
     /// # use metrique_writer::sink::{AnyEntrySink, FlushImmediately, FlushImmediatelyBuilder};
@@ -157,7 +161,7 @@ impl FlushImmediatelyBuilder {
     ///     .metrics_recorder_local::<dyn metrics::Recorder, _>(recorder)
     ///     .build::<MyMetrics, _>(stream);
     /// ```
-    #[cfg(feature = "metrics-rs-024")]
+    #[cfg(feature = "metrics-rs")]
     pub fn metrics_recorder_local<V: super::metrics::LocalRecorderVersion<R> + ?Sized, R>(
         mut self,
         recorder: R,
@@ -406,9 +410,10 @@ pub const IMMEDIATE_FLUSH_METRICS: &[DescribedMetric] = &[
 ///
 /// [metrique_metricsrs]: https://docs.rs/metrique_metricsrs
 ///
-#[cfg_attr(feature = "metrics-rs-024", doc = "```no_run")]
-#[cfg_attr(not(feature = "metrics-rs-024"), doc = "```ignore")]
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```no_run")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// metrique_writer::sink::describe_immediate_flush_metrics::<dyn metrics::Recorder>();
 /// ```
 #[allow(private_bounds)]
@@ -420,6 +425,8 @@ pub fn describe_immediate_flush_metrics<V: GlobalRecorderVersion + ?Sized>() {
 mod tests {
     use super::*;
     use crate::ValidationError;
+    #[cfg(feature = "metrics-rs")]
+    use crate::metrics_rs::{self as metrics, util as metrics_util};
     use metrique_writer_core::test_stream::{TestEntry, TestStream};
     use std::sync::{Arc, Mutex};
 
@@ -524,11 +531,11 @@ mod tests {
         assert_eq!(output.lock().unwrap().values, vec![1]);
     }
 
-    #[cfg(feature = "metrics-rs-024")]
+    #[cfg(feature = "metrics-rs")]
     #[test]
     fn metrics_recorder_works() {
-        use metrics_024::Recorder;
-        use metrics_util_020::debugging::DebuggingRecorder;
+        use metrics::Recorder;
+        use metrics_util::debugging::DebuggingRecorder;
 
         let output: Arc<Mutex<TestStream>> = Default::default();
         let debug_recorder = DebuggingRecorder::new();
@@ -542,7 +549,7 @@ mod tests {
         sink.append(TestEntry(1));
         sink.append(TestEntry(2));
         let snapshot = snapshot.snapshot().into_vec();
-        let (name, _, _, metrics_util_020::debugging::DebugValue::Histogram(value)) = &snapshot[0]
+        let (name, _, _, metrics_util::debugging::DebugValue::Histogram(value)) = &snapshot[0]
         else {
             panic!("unexpected metrics: {snapshot:#?}")
         };

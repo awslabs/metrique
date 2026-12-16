@@ -3,6 +3,9 @@
 
 //! Histogram class to record a distribution of values
 
+#[cfg(feature = "metrics-rs")]
+use crate::metrics_rs as metrics;
+
 use std::ops::RangeInclusive;
 
 use histogram::AtomicHistogram;
@@ -47,7 +50,7 @@ impl Histogram {
     /// Returns an iterator providing the value and count of each bucket of the histogram.
     /// Only non-empty buckets are returned.
     /// During the iteration, the histogram counts are atomically reset to zero.
-    #[cfg_attr(not(feature = "metrics-rs-024"), allow(unused))]
+    #[cfg_attr(not(feature = "metrics-rs"), allow(unused))]
     pub(crate) fn drain(&self) -> Vec<Bucket> {
         self.inner
             .drain()
@@ -76,8 +79,8 @@ pub struct Bucket {
     pub count: u32,
 }
 
-#[cfg(feature = "metrics-rs-024")]
-impl metrics_024::HistogramFn for Histogram {
+#[cfg(feature = "metrics-rs")]
+impl metrics::HistogramFn for Histogram {
     fn record(&self, value: f64) {
         if value > u32::MAX as f64 {
             self.record(u32::MAX);
@@ -88,10 +91,10 @@ impl metrics_024::HistogramFn for Histogram {
 }
 
 #[cfg(test)]
-#[cfg(feature = "metrics-rs-024")]
+#[cfg(feature = "metrics-rs")]
 mod tests {
     use super::Histogram;
-    use metrics_024::HistogramFn;
+    use crate::metrics_rs::HistogramFn;
     use rand::{RngCore, rng};
 
     use super::Bucket;

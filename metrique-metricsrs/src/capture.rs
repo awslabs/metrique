@@ -14,8 +14,10 @@ use crate::{MetricAccumulatorEntry, MetricRecorder, MetricsRsVersion, Parametric
 /// You must pass `dyn metrics::Recorder` as the first type parameter, to ensure
 /// metrics are captured from the right metrics.rs version, for example:
 ///
-/// ```
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// use metrique_metricsrs::capture;
 ///
 /// let (metrics, _) = capture::capture_metrics::<dyn metrics::Recorder, _, _>(|| {
@@ -41,8 +43,10 @@ where
 /// You must pass `dyn metrics::Recorder` as the first type parameter, to ensure
 /// metrics are captured from the right metrics.rs version, for example:
 ///
-/// ```
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// use metrique_metricsrs::capture;
 ///
 /// # futures::executor::block_on(async {
@@ -99,17 +103,18 @@ impl<V: MetricsRsVersion + ?Sized, R, F: Future> LocalRecorderWrapper<V, R, F> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "metrics-rs"))]
 mod test {
+    use crate::metrics_rs as metrics;
     #[test]
     fn test_capture_metrics() {
-        let (metrics, _) = super::capture_metrics::<dyn metrics_024::Recorder, _, _>(|| {
-            metrics_024::counter!("foo").increment(9);
-            metrics_024::counter!("foo").increment(3);
-            metrics_024::gauge!("bar").set(5);
-            metrics_024::histogram!("baz").record(100);
-            metrics_024::histogram!("baz").record(101);
-            metrics_024::histogram!("baz").record(1000);
+        let (metrics, _) = super::capture_metrics::<dyn metrics::Recorder, _, _>(|| {
+            metrics::counter!("foo").increment(9);
+            metrics::counter!("foo").increment(3);
+            metrics::gauge!("bar").set(5);
+            metrics::histogram!("baz").record(100);
+            metrics::histogram!("baz").record(101);
+            metrics::histogram!("baz").record(1000);
         });
         assert_eq!(metrics.counter_value("foo"), Some(12));
         assert_eq!(metrics.counter_value("nothing"), None);
@@ -123,14 +128,14 @@ mod test {
     #[tokio::test]
     async fn test_capture_metrics_async() {
         let (metrics, _) =
-            super::capture_metrics_async::<dyn metrics_024::Recorder, _, _>(async move {
-                metrics_024::counter!("foo").increment(9);
-                metrics_024::counter!("foo").increment(3);
+            super::capture_metrics_async::<dyn metrics::Recorder, _, _>(async move {
+                metrics::counter!("foo").increment(9);
+                metrics::counter!("foo").increment(3);
                 tokio::task::yield_now().await;
-                metrics_024::gauge!("bar").set(5);
-                metrics_024::histogram!("baz").record(100);
-                metrics_024::histogram!("baz").record(101);
-                metrics_024::histogram!("baz").record(1000);
+                metrics::gauge!("bar").set(5);
+                metrics::histogram!("baz").record(100);
+                metrics::histogram!("baz").record(101);
+                metrics::histogram!("baz").record(1000);
             })
             .await;
         assert_eq!(metrics.counter_value("foo"), Some(12));

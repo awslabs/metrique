@@ -3,9 +3,11 @@ use std::{collections::HashMap, hash::Hash, marker::PhantomData};
 use crate::{MetricAccumulatorEntry, MetricRecorder};
 
 mod private {
+    #[cfg(feature = "metrics-rs")]
+    use crate::metrics_rs as metrics;
     pub trait Sealed {}
-    #[cfg(feature = "metrics-rs-024")]
-    impl Sealed for dyn metrics_024::Recorder {}
+    #[cfg(feature = "metrics-rs")]
+    impl Sealed for dyn metrics::Recorder {}
 
     pub trait Sealed2<V: super::MetricsRsVersion + ?Sized> {}
 
@@ -83,8 +85,9 @@ pub trait MetricsRsVersion: 'static + private::Sealed {
     fn set_global_recorder(recorder: MetricRecorder<Self>);
 }
 
-#[cfg(feature = "metrics-rs-024")]
+#[cfg(feature = "metrics-rs")]
 mod impls {
+    use crate::metrics_rs::{self as metrics, util as metrics_util};
     use std::{collections::HashMap, sync::atomic::Ordering};
 
     use crate::{
@@ -92,18 +95,18 @@ mod impls {
         accumulator::AtomicStorageWithHistogram,
     };
 
-    impl MetricsRsVersion for dyn metrics_024::Recorder {
+    impl MetricsRsVersion for dyn metrics::Recorder {
         #[doc(hidden)]
-        type Key = metrics_024::Key;
+        type Key = metrics::Key;
         #[doc(hidden)]
         type AtomicStorageWithHistogramRegistry =
-            metrics_util_020::registry::Registry<metrics_024::Key, AtomicStorageWithHistogram>;
+            metrics_util::registry::Registry<metrics::Key, AtomicStorageWithHistogram>;
         #[doc(hidden)]
-        type Recorder = dyn metrics_024::Recorder + Send + Sync;
+        type Recorder = dyn metrics::Recorder + Send + Sync;
         #[doc(hidden)]
         fn new_atomic_storage_with_histogram_registry() -> Self::AtomicStorageWithHistogramRegistry
         {
-            metrics_util_020::registry::Registry::new(AtomicStorageWithHistogram)
+            metrics_util::registry::Registry::new(AtomicStorageWithHistogram)
         }
         fn readout(
             registry: &Self::AtomicStorageWithHistogramRegistry,
@@ -147,24 +150,24 @@ mod impls {
         }
         #[track_caller]
         fn set_global_recorder(recorder: MetricRecorder<Self>) {
-            metrics_024::set_global_recorder(recorder).expect("failed to set global recorder");
+            metrics::set_global_recorder(recorder).expect("failed to set global recorder");
         }
     }
 
-    impl<R: metrics_024::Recorder> ParametricRecorder<dyn metrics_024::Recorder> for R {
+    impl<R: metrics::Recorder> ParametricRecorder<dyn metrics::Recorder> for R {
         fn with_local_recorder<T>(&self, body: impl FnOnce() -> T) -> T {
-            metrics_024::with_local_recorder(self, body)
+            metrics::with_local_recorder(self, body)
         }
     }
 
-    impl<R: metrics_024::Recorder> super::private::Sealed2<dyn metrics_024::Recorder> for R {}
+    impl<R: metrics::Recorder> super::private::Sealed2<dyn metrics::Recorder> for R {}
 }
 
 /// A trait to allow the metrics.rs bridge to be generic over versions of metrics.rs
 /// [`metrics::Recorder`]s. This trait is not to be manually implemented or called by
 /// users.
 ///
-/// [`metrics::Recorder`]: metrics_024::Recorder
+/// [`metrics::Recorder`]: https://docs.rs/metrics/latest/metrics/trait.Recorder.html
 pub trait ParametricRecorder<V: MetricsRsVersion + ?Sized>: private::Sealed2<V> {
     #[doc(hidden)]
     fn with_local_recorder<T>(&self, body: impl FnOnce() -> T) -> T;

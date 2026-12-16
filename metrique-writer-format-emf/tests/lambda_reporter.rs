@@ -11,7 +11,7 @@ async fn test_lambda_reporter() {
     let sink = TestSink::default();
     let sink_ = sink.clone();
     metrique_metricsrs::lambda_reporter::install_reporter_to_writer::<
-        dyn metrics_024::Recorder,
+        dyn metrics_025::Recorder,
         _,
         _,
         _,

@@ -39,8 +39,10 @@ use crate::{MetricRecorder, MetricsRsVersion};
 ///
 /// **Construct a logger which publishes EMF metrics to a rotating file:**
 ///
-/// ```no_run
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```no_run")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// use metrique_metricsrs::MetricReporter;
 /// use metrique_writer::{Entry, EntryIoStream, FormatExt, EntryIoStreamExt};
 /// use metrique_writer_format_emf::Emf;
@@ -69,8 +71,10 @@ use crate::{MetricRecorder, MetricsRsVersion};
 ///
 /// **Or via a global sink:**
 ///
-/// ```no_run
-/// # use metrics_024 as metrics;
+#[cfg_attr(feature = "metrics-rs", doc = "```no_run")]
+#[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+/// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+/// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
 /// use metrique_metricsrs::MetricReporter;
 /// use metrique_writer::{Entry, EntryIoStream, FormatExt, EntryIoStreamExt};
 /// use metrique_writer::{GlobalEntrySink, AttachGlobalEntrySinkExt};
@@ -113,10 +117,10 @@ use crate::{MetricRecorder, MetricsRsVersion};
 /// This results in a compilation error.
 ///
 /// [`shutdown`]: MetricReporter::shutdown
-/// [`metrics::Recorder`]: metrics_024::Recorder
-/// [`metrics::counter!`]: metrics_024::counter
-/// [`metrics::gauge!`]: metrics_024::gauge
-/// [`metrics::histogram!`]: metrics_024::histogram
+/// [`metrics::Recorder`]: https://docs.rs/metrics/latest/metrics/trait.Recorder.html
+/// [`metrics::counter!`]: https://docs.rs/metrics/latest/metrics/macro.counter.html
+/// [`metrics::gauge!`]: https://docs.rs/metrics/latest/metrics/macro.gauge.html
+/// [`metrics::histogram!`]: https://docs.rs/metrics/latest/metrics/macro.histogram.html
 #[derive(Debug, Clone)]
 pub struct MetricReporter {
     tasks: TaskTracker,
@@ -235,8 +239,10 @@ impl<S, V: ?Sized> MetricReporterBuilder<S, V> {
     /// To ensure metrics are collected from the same metrics.rs version your
     /// code publishes to, you must call this function with
     /// `dyn metrics::Recorder`, as in
-    /// ```
-    /// # use metrics_024 as metrics;
+    #[cfg_attr(feature = "metrics-rs", doc = "```")]
+    #[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
     /// # use metrique_metricsrs::MetricReporterBuilder;
     ///
     /// let builder = MetricReporterBuilder::new().metrics_rs_version::<dyn metrics::Recorder>();
@@ -279,7 +285,7 @@ impl<V: ?Sized> MetricReporterBuilder<YouMustConfigureAMetricsDestination, V> {
     /// - Use [Self::metrics_sink] to create a reporter that points to a [`TestEntrySink`], to write records to an in memory buffer.
     ///
     /// [`capture_metrics`]: crate::capture::capture_metrics
-    /// [`TestEntrySink`]: metrique_writer::test_util::TestEntrySink
+    /// [`TestEntrySink`]: https://docs.rs/metrique-writer/latest/metrique_writer/test_util/struct.TestEntrySink.html
     /// [`MetricReporterBuilder`]: crate::reporter::MetricReporterBuilder
     /// [`BackgroundQueue`]: metrique_writer::sink::BackgroundQueue
     pub fn metrics_io_stream<S: EntryIoStream + Send + 'static>(
@@ -300,8 +306,10 @@ impl<V: ?Sized> MetricReporterBuilder<YouMustConfigureAMetricsDestination, V> {
     /// This API is setup so that you can use it directly in the output of the attach function of a global entry queue
     ///
     /// # Examples
-    /// ```rust,no_run
-    /// # use metrics_024 as metrics;
+    #[cfg_attr(feature = "metrics-rs", doc = "```rust,no_run")]
+    #[cfg_attr(not(feature = "metrics-rs"), doc = "```ignore")]
+    /// # #[cfg(feature = "metrics-rs-024")] use metrics_024 as metrics;
+    /// # #[cfg(feature = "metrics-rs-025")] use metrics_025 as metrics;
     /// use metrique_writer::{
     ///    Entry,
     ///    BoxEntry,
@@ -470,8 +478,9 @@ impl MetricReporter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "metrics-rs"))]
 mod test {
+    use crate::metrics_rs as metrics;
     use std::{
         sync::{Arc, atomic::AtomicBool},
         time::Duration,
@@ -498,18 +507,18 @@ mod test {
             .emit_zero_counters(emit_zero_counters)
             .metrics_publish_interval(Duration::from_secs(60))
             .metrics_io_stream(writer)
-            .metrics_rs_version::<dyn metrics_024::Recorder>();
+            .metrics_rs_version::<dyn metrics::Recorder>();
         let (reporter, recorder) = MetricReporter::new(builder);
-        metrics_024::with_local_recorder(&recorder, || {
-            metrics_024::counter!("counter_1").increment(1);
+        metrics::with_local_recorder(&recorder, || {
+            metrics::counter!("counter_1").increment(1);
         });
         tokio::time::sleep(Duration::from_secs(65)).await;
         reporter.flush().await;
         let d = sink.take_string();
         assert!(d.contains(r#"("counter_1", "[Unsigned(1)] None []")"#));
-        metrics_024::with_local_recorder(&recorder, || {
-            metrics_024::counter!("counter_1").increment(0);
-            metrics_024::counter!("counter_2").increment(1);
+        metrics::with_local_recorder(&recorder, || {
+            metrics::counter!("counter_1").increment(0);
+            metrics::counter!("counter_2").increment(1);
         });
         tokio::time::sleep(Duration::from_secs(65)).await;
         reporter.flush().await;
@@ -564,19 +573,19 @@ mod test {
         let builder = MetricReporterBuilder::new()
             .metrics_publish_interval(Duration::from_secs(60))
             .metrics_sink((sink, shutdown_hook))
-            .metrics_rs_version::<dyn metrics_024::Recorder>();
+            .metrics_rs_version::<dyn metrics::Recorder>();
         let (reporter, recorder) = MetricReporter::new(builder);
-        metrics_024::with_local_recorder(&recorder, || {
-            metrics_024::counter!("counter_1").increment(1);
+        metrics::with_local_recorder(&recorder, || {
+            metrics::counter!("counter_1").increment(1);
         });
         tokio::time::sleep(Duration::from_secs(65)).await;
         reporter.flush().await;
         let entries = inspector.entries();
         assert_eq!(inspector.entries().len(), 1);
         assert_eq!(entries[0].metrics["counter_1"], 1);
-        metrics_024::with_local_recorder(&recorder, || {
-            metrics_024::counter!("counter_1").increment(0);
-            metrics_024::counter!("counter_2").increment(1);
+        metrics::with_local_recorder(&recorder, || {
+            metrics::counter!("counter_1").increment(0);
+            metrics::counter!("counter_2").increment(1);
         });
         tokio::time::sleep(Duration::from_secs(65)).await;
         reporter.flush().await;
@@ -600,7 +609,7 @@ mod test {
         let builder = MetricReporterBuilder::new()
             .metrics_publish_interval(Duration::from_secs(60))
             .metrics_sink_async_shutdown(sink, async move { shutdown_hook.shutdown().await })
-            .metrics_rs_version::<dyn metrics_024::Recorder>();
+            .metrics_rs_version::<dyn metrics::Recorder>();
         let (reporter, _recorder) = MetricReporter::new(builder);
         assert_eq!(shutdown.load(std::sync::atomic::Ordering::Relaxed), false);
         assert_eq!(

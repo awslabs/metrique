@@ -7,8 +7,16 @@ inputs:
     required: true
     description: "the Rust toolchain to use"
   flags:
-    required: true
-    description: "the flags to pass"
+    required: false
+    default: ""
+    description: "the flags to pass to cargo"
+  all-features-with-metrics-rs:
+    required: false
+    default: ""
+    description: >-
+      Build each package with all of its features and this metrics.rs version feature (for
+      example `metrics-rs-025`), using cargo-hack. Replaces `--all-features`, which can't be used
+      because the metrics.rs version features are mutually exclusive. Overrides `flags`.
 
 runs:
   using: "composite"
@@ -16,19 +24,46 @@ runs:
     - uses: dtolnay/rust-toolchain@master
       with:
         toolchain: ${{ inputs.toolchain }}
+    - if: inputs.all-features-with-metrics-rs != ''
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-hack
     - uses: Swatinem/rust-cache@v2
+    - name: Select cargo command
+      id: select
+      shell: bash
+      env:
+        METRICS_RS: ${{ inputs.all-features-with-metrics-rs }}
+        FLAGS: ${{ inputs.flags }}
+      # Step outputs, not $GITHUB_ENV: they are visible only to the steps that read them, so
+      # nothing leaks into later steps of the calling job.
+      run: |
+          if [ -n "$METRICS_RS" ]; then
+              features=$(scripts/features-with-metrics.sh "$METRICS_RS")
+              echo "cmd=cargo hack" >> "$GITHUB_OUTPUT"
+              echo "flags=--workspace --ignore-unknown-features --features $features" >> "$GITHUB_OUTPUT"
+          else
+              echo "cmd=cargo" >> "$GITHUB_OUTPUT"
+              echo "flags=$FLAGS" >> "$GITHUB_OUTPUT"
+          fi
     - name: Build
       shell: bash
+      env:
+        CARGO_CMD: ${{ steps.select.outputs.cmd }}
+        CARGO_FLAGS: ${{ steps.select.outputs.flags }}
       run: |
           if [ "${{ inputs.toolchain }}" != stable ]; then
               rm -fv Cargo.lock
           fi
-          RUSTFLAGS="--cfg tokio_unstable" cargo build --verbose ${{ inputs.flags }}
+          RUSTFLAGS="--cfg tokio_unstable" $CARGO_CMD build --verbose $CARGO_FLAGS
     - name: Run tests
       shell: bash
+      env:
+        CARGO_CMD: ${{ steps.select.outputs.cmd }}
+        CARGO_FLAGS: ${{ steps.select.outputs.flags }}
       run: |
-          RUSTFLAGS="--cfg tokio_unstable" cargo test --verbose ${{ inputs.flags }}
-          if [ "${{ inputs.toolchain }}" == nightly -a "${{ inputs.flags }}" == "--all-features" ]; then
+          RUSTFLAGS="--cfg tokio_unstable" $CARGO_CMD test --verbose $CARGO_FLAGS
+          if [ "${{ inputs.toolchain }}" == nightly ] && [ -n "${{ inputs.all-features-with-metrics-rs }}" ]; then
               # docs use unstable features, run them on nightly
               # pass --no-deps. When *rendering* docs, is better to not use `--no-deps`,
               # since links in docs can link to types in dependencies, but currently, some crates
@@ -37,5 +72,5 @@ runs:
               #
               # It's better to keep `--no-deps` in CI, since it matches what rustdoc runs, and is
               # faster.
-              RUSTFLAGS="--cfg tokio_unstable" RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc --verbose --no-deps ${{ inputs.flags }}
+              RUSTFLAGS="--cfg tokio_unstable" RUSTDOCFLAGS="-D warnings --cfg docsrs" $CARGO_CMD doc --verbose --no-deps $CARGO_FLAGS
           fi

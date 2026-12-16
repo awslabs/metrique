@@ -27,7 +27,9 @@ assert-json-diff = { workspace = true }
 assert_approx_eq = { workspace = true }
 rand_chacha = { workspace = true }
 rstest = { workspace = true }
-metrique-metricsrs = { path = "../metrique-metricsrs", features = ["metrics-rs-024"] }
+# The Lambda reporter tests use one metrics.rs version. That also fixes the version for single
+# workspace-wide cargo runs; see scripts/features-with-metrics.sh.
+metrique-metricsrs = { path = "../metrique-metricsrs", features = ["metrics-rs-025"] }
 metrique-timesource = { path = "../metrique-timesource", features = [
     "custom-timesource",
     "tokio",
@@ -36,7 +38,7 @@ metrique-timesource = { path = "../metrique-timesource", features = [
 metrique-writer-core = { workspace = true, features = ["private-test-util"] }
 metrique-writer = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "test-util"] }
-metrics_024 = { workspace = true }
+metrics_025 = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true
