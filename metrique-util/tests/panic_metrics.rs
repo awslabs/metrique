@@ -3,16 +3,20 @@
 use std::panic::{PanicHookInfo, catch_unwind, panic_any, set_hook, take_hook};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use metrique::CloseValue;
 use metrique::emf::Emf;
-use metrique::test_util::{TestEntrySink, test_entry_sink, test_metric};
+use metrique::test_util::{TestEntry, TestEntrySink, test_entry_sink, test_metric};
 use metrique::unit_of_work::metrics;
 use metrique::writer::format::Format;
 use metrique::writer::sink::{FlushWait, global_entry_sink};
-use metrique::writer::{AttachGlobalEntrySink, BoxEntry, BoxEntrySink, EntrySink};
+use metrique::writer::{
+    AttachGlobalEntrySink, BoxEntry, BoxEntrySink, Entry, EntrySink, EntryWriter,
+};
 use metrique_util::panic_metrics::{PanicMessage, PanicMetrics, PanicRecorder, PanicRecorderError};
+
+const LOCATION: &str = "[location]";
 
 // The panic hook is process-wide, so tests that set it run one at a time.
 static HOOK: Mutex<()> = Mutex::new(());
@@ -28,31 +32,80 @@ fn with_hook(hook: impl Fn(&PanicHookInfo<'_>) + Send + Sync + 'static, body: im
     drop(take_hook());
 }
 
-fn capture(recorder: PanicRecorder, body: impl FnOnce() + std::panic::UnwindSafe) -> PanicMetrics {
+fn capture(recorder: PanicRecorder, body: impl FnOnce() + Send + 'static) -> PanicMetrics {
     let captured = Arc::new(Mutex::new(None));
     let slot = captured.clone();
     with_hook(
         move |info| *slot.lock().unwrap() = Some(PanicMetrics::from_hook_info(info, &recorder)),
         || {
-            let _ = catch_unwind(body);
+            let _ = std::thread::Builder::new()
+                .name("test".into())
+                .spawn(body)
+                .unwrap()
+                .join();
         },
     );
     captured.lock().unwrap().take().expect("hook ran")
 }
 
+// Writes a fixed timestamp so EMF snapshots do not change between runs.
+struct AtEpoch<E>(E);
+
+impl<E: Entry> Entry for AtEpoch<E> {
+    fn write<'a>(&'a self, writer: &mut impl EntryWriter<'a>) {
+        writer.timestamp(UNIX_EPOCH);
+        self.0.write(writer);
+    }
+}
+
 fn emf<M: CloseValue<Closed: metrique::InflectableEntry>>(metrics: M) -> String {
     let mut out = Vec::new();
     Emf::all_validations("Ns".to_owned(), vec![vec![]])
-        .format(&metrique::RootEntry::new(metrics.close()), &mut out)
+        .format(
+            &AtEpoch(metrique::RootEntry::new(metrics.close())),
+            &mut out,
+        )
         .unwrap();
     String::from_utf8(out).unwrap()
 }
 
+// Replaces the `file:line:column` value so snapshots do not change when lines move.
+fn redact_location(out: &str) -> String {
+    let key = [r#""Location":""#, r#"Location: ""#]
+        .into_iter()
+        .find(|k| out.contains(k))
+        .expect("location");
+    let start = out.find(key).unwrap() + key.len();
+    let end = start + out[start..].find('"').expect("end of location");
+    let location = &out[start..end];
+    assert!(location.contains("panic_metrics.rs"), "{location}");
+    let mut parts = location.rsplitn(3, ':');
+    assert!(parts.next().unwrap().parse::<u32>().is_ok(), "{location}");
+    assert!(parts.next().unwrap().parse::<u32>().is_ok(), "{location}");
+    out.replace(location, LOCATION)
+}
+
+fn entry_snapshot(e: &TestEntry) -> String {
+    let mut out = String::new();
+    for (name, value) in e
+        .values
+        .iter()
+        .collect::<std::collections::BTreeMap<_, _>>()
+    {
+        out += &format!("{name}: \"{value}\"\n");
+    }
+    for (name, metric) in e
+        .metrics
+        .iter()
+        .collect::<std::collections::BTreeMap<_, _>>()
+    {
+        out += &format!("{name}: {}\n", metric.as_u64());
+    }
+    redact_location(&out)
+}
+
 fn recorder(sink: &TestEntrySink) -> PanicRecorder {
-    PanicRecorder::builder()
-        .sink(sink.sink.clone())
-        .build()
-        .unwrap()
+    PanicRecorder::builder(sink.sink.clone()).build().unwrap()
 }
 
 #[test]
@@ -74,16 +127,7 @@ fn install_records_the_panic_and_calls_the_previous_hook() {
 
     let entries = t.inspector.entries();
     assert_eq!(entries.len(), 1);
-    let e = &entries[0];
-    assert_eq!(e.metrics["PanicCount"].as_u64(), 1);
-    assert_eq!(e.values["Event"], "Panic");
-    assert_eq!(e.values["Message"], "boom");
-    assert_eq!(e.values["Thread"], "worker-7");
-    let location = &e.values["Location"];
-    assert!(location.contains("panic_metrics.rs:"), "{location}");
-    let mut parts = location.rsplitn(3, ':');
-    assert!(parts.next().unwrap().parse::<u32>().is_ok(), "{location}");
-    assert!(parts.next().unwrap().parse::<u32>().is_ok(), "{location}");
+    insta::assert_snapshot!(entry_snapshot(&entries[0]));
     assert_eq!(PREVIOUS.load(Ordering::SeqCst), 1);
 }
 
@@ -133,8 +177,7 @@ fn unnamed_thread_has_no_thread_field() {
 #[test]
 fn message_is_cut_or_left_out() {
     let t = test_entry_sink();
-    let cut = PanicRecorder::builder()
-        .sink(t.sink.clone())
+    let cut = PanicRecorder::builder(t.sink.clone())
         .message_capture(PanicMessage::include_chars(4))
         .build()
         .unwrap();
@@ -144,16 +187,14 @@ fn message_is_cut_or_left_out() {
     let default = test_metric(capture(recorder(&t), || panic!("{}", "x".repeat(2000))));
     assert_eq!(default.values["Message"].chars().count(), 512);
 
-    let omit = PanicRecorder::builder()
-        .sink(t.sink.clone())
+    let omit = PanicRecorder::builder(t.sink.clone())
         .message_capture(PanicMessage::omit())
         .build()
         .unwrap();
     let e = test_metric(capture(omit, || panic!("secret")));
     assert!(!e.values.contains_key("Message"));
 
-    let multibyte = PanicRecorder::builder()
-        .sink(t.sink.clone())
+    let multibyte = PanicRecorder::builder(t.sink.clone())
         .message_capture(PanicMessage::include_chars(2))
         .build()
         .unwrap();
@@ -165,30 +206,23 @@ fn message_is_cut_or_left_out() {
 }
 
 #[test]
-fn emf_has_one_dimension_and_the_static_fields() {
+fn emf_has_one_dimension() {
     let t = test_entry_sink();
     let out = emf(capture(recorder(&t), || panic!("boom")));
-    assert!(out.contains(r#""Dimensions":[["Event"]]"#), "{out}");
-    assert!(
-        out.contains(r#""Metrics":[{"Name":"PanicCount"}]"#),
-        "{out}"
-    );
-    assert!(out.contains(r#""PanicCount":1"#), "{out}");
-    assert!(out.contains(r#""Event":"Panic""#), "{out}");
+    insta::assert_snapshot!(redact_location(&out));
+}
 
-    let custom = PanicRecorder::builder()
-        .sink(t.sink.clone())
+#[test]
+fn emf_with_custom_dimension_and_static_fields() {
+    let t = test_entry_sink();
+    let custom = PanicRecorder::builder(t.sink.clone())
         .dimension("Component", "Worker")
         .static_field("Stage", "prod")
         .static_field("Region", "us-east-1")
         .build()
         .unwrap();
     let out = emf(capture(custom, || panic!("boom")));
-    assert!(out.contains(r#""Dimensions":[["Component"]]"#), "{out}");
-    assert!(out.contains(r#""Component":"Worker""#), "{out}");
-    assert!(out.contains(r#""Stage":"prod""#), "{out}");
-    assert!(out.contains(r#""Region":"us-east-1""#), "{out}");
-    assert!(!out.contains("Event"), "{out}");
+    insta::assert_snapshot!(redact_location(&out));
 }
 
 #[test]
@@ -202,34 +236,17 @@ fn flattens_into_an_application_struct() {
 
     let t = test_entry_sink();
     let panic = capture(recorder(&t), || panic!("boom"));
-    let e = test_metric(MyPanicMetrics {
-        request_kind: "Get",
-        panic,
-    });
-    assert_eq!(e.values["RequestKind"], "Get");
-    assert_eq!(e.values["Event"], "Panic");
-    assert_eq!(e.values["Message"], "boom");
-    assert_eq!(e.metrics["PanicCount"].as_u64(), 1);
-
-    let panic = capture(recorder(&t), || panic!("boom"));
     let out = emf(MyPanicMetrics {
         request_kind: "Get",
         panic,
     });
-    assert!(out.contains(r#""Dimensions":[["Event"]]"#), "{out}");
-    assert!(out.contains(r#""RequestKind":"Get""#), "{out}");
-}
-
-#[test]
-fn build_without_a_sink_fails() {
-    let err = PanicRecorder::builder().build().unwrap_err();
-    assert_eq!(err, PanicRecorderError::MissingSink);
+    insta::assert_snapshot!(redact_location(&out));
 }
 
 #[test]
 fn build_rejects_empty_or_repeated_field_names() {
     let t = test_entry_sink();
-    let b = || PanicRecorder::builder().sink(t.sink.clone());
+    let b = || PanicRecorder::builder(t.sink.clone());
     let cases = [
         (b().dimension("", "x"), ""),
         (b().static_field("Message", "x"), "Message"),
@@ -253,8 +270,7 @@ global_entry_sink! { PanicTestGlobal }
 #[test]
 fn global_sink_is_looked_up_when_the_panic_happens() {
     let _guard = hook_lock();
-    PanicRecorder::builder()
-        .global_sink::<PanicTestGlobal>()
+    PanicRecorder::builder(BoxEntrySink::lazy(PanicTestGlobal::try_sink))
         .build()
         .unwrap()
         .install();
@@ -272,13 +288,37 @@ fn global_sink_is_looked_up_when_the_panic_happens() {
     drop(handle);
 }
 
-struct StuckSink;
+struct DropCounter(Arc<AtomicUsize>);
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct StuckSink(Arc<AtomicUsize>);
 
 impl EntrySink<BoxEntry> for StuckSink {
     fn append(&self, _entry: BoxEntry) {}
 
     fn flush_async(&self) -> FlushWait {
-        FlushWait::from_future(std::future::pending())
+        let dropped = DropCounter(self.0.clone());
+        FlushWait::from_future(async move {
+            let _dropped = dropped;
+            std::future::pending::<()>().await
+        })
+    }
+}
+
+struct LockingSink(Arc<Mutex<usize>>);
+
+impl EntrySink<BoxEntry> for LockingSink {
+    fn append(&self, _entry: BoxEntry) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    }
+
+    fn flush_async(&self) -> FlushWait {
+        FlushWait::ready()
     }
 }
 
@@ -298,8 +338,7 @@ impl EntrySink<BoxEntry> for PanickingFlushSink {
 fn a_panicking_flush_is_not_recorded_again() {
     let _guard = hook_lock();
     let appends = Arc::new(AtomicUsize::new(0));
-    PanicRecorder::builder()
-        .sink(BoxEntrySink::new(PanickingFlushSink(appends.clone())))
+    PanicRecorder::builder(BoxEntrySink::new(PanickingFlushSink(appends.clone())))
         .build()
         .unwrap()
         .install();
@@ -315,10 +354,10 @@ fn a_panicking_flush_is_not_recorded_again() {
 }
 
 #[test]
-fn a_stuck_flush_waits_at_most_the_timeout() {
+fn a_stuck_flush_waits_at_most_the_timeout_and_the_flush_thread_stops() {
     let _guard = hook_lock();
-    PanicRecorder::builder()
-        .sink(BoxEntrySink::new(StuckSink))
+    let dropped = Arc::new(AtomicUsize::new(0));
+    PanicRecorder::builder(BoxEntrySink::new(StuckSink(dropped.clone())))
         .flush_timeout(Duration::from_millis(200))
         .build()
         .unwrap()
@@ -331,4 +370,99 @@ fn a_stuck_flush_waits_at_most_the_timeout() {
 
     assert!(waited >= Duration::from_millis(200), "waited {waited:?}");
     assert!(waited < Duration::from_secs(2), "waited {waited:?}");
+    let start = Instant::now();
+    while dropped.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_sink_lock_held_by_the_panicking_thread_does_not_deadlock() {
+    let _guard = hook_lock();
+    let appends = Arc::new(Mutex::new(0));
+    PanicRecorder::builder(BoxEntrySink::new(LockingSink(appends.clone())))
+        .flush_timeout(Duration::from_millis(200))
+        .build()
+        .unwrap()
+        .install();
+
+    let start = Instant::now();
+    let held = appends.clone();
+    let _ = catch_unwind(move || {
+        let _lock = held.lock().unwrap();
+        panic!("boom while holding the sink lock");
+    });
+    let waited = start.elapsed();
+    drop(take_hook());
+
+    assert!(waited < Duration::from_secs(2), "waited {waited:?}");
+    let start = Instant::now();
+    while *appends.lock().unwrap_or_else(|e| e.into_inner()) == 0
+        && start.elapsed() < Duration::from_secs(2)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*appends.lock().unwrap_or_else(|e| e.into_inner()), 1);
+}
+
+struct EmptyEntry;
+
+impl Entry for EmptyEntry {
+    fn write<'a>(&'a self, _writer: &mut impl EntryWriter<'a>) {}
+}
+
+struct PanicOnFirstWrite(Arc<AtomicUsize>);
+
+impl metrique::writer::EntryIoStream for PanicOnFirstWrite {
+    fn next(&mut self, _entry: &impl Entry) -> Result<(), metrique::writer::IoStreamError> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            panic!("stream failed");
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_panic_inside_flush_immediately_does_not_deadlock() {
+    let _guard = hook_lock();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let sink =
+        metrique_writer::sink::FlushImmediately::new_boxed(PanicOnFirstWrite(writes.clone()));
+    PanicRecorder::builder(sink.clone())
+        .flush_timeout(Duration::from_millis(200))
+        .build()
+        .unwrap()
+        .install();
+
+    let start = Instant::now();
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        metrique::writer::AnyEntrySink::append_any(&sink, EmptyEntry)
+    }));
+    let waited = start.elapsed();
+    std::thread::sleep(Duration::from_millis(100));
+    drop(take_hook());
+
+    assert!(waited < Duration::from_secs(2), "waited {waited:?}");
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_huge_flush_timeout_does_not_panic_in_the_hook() {
+    let _guard = hook_lock();
+    let t = test_entry_sink();
+    PanicRecorder::builder(t.sink.clone())
+        .flush_timeout(Duration::MAX)
+        .build()
+        .unwrap()
+        .install();
+
+    let _ = catch_unwind(|| panic!("boom"));
+    drop(take_hook());
+
+    assert_eq!(t.inspector.entries().len(), 1);
 }

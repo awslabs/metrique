@@ -32,12 +32,11 @@ This RFC introduces these new items.
   settings. It has two ways to run: `record`, which an application calls from
   its own panic hook, and `install`, which sets a hook that does this and then
   calls the previous hook.
-- `PanicRecorderBuilder`: builds a `PanicRecorder`. It sets the sink, the flush
-  time limit, whether to keep the panic message, and the fixed fields of the
-  entry.
-- `PanicRecorderError`: the error `PanicRecorderBuilder::build` returns when it
-  cannot make a recorder: no sink was set, or a field name is empty or used
-  twice.
+- `PanicRecorderBuilder`: builds a `PanicRecorder` for a given sink. It sets
+  the flush time limit, whether to keep the panic message, and the fixed fields
+  of the entry.
+- `PanicRecorderError`: the error `PanicRecorderBuilder::build` returns when a
+  field name is empty or used twice.
 - `PanicMetrics`: a metrics struct for one panic. This is what ends up in the
   sink.
 - `PanicMessage`: an enum that sets whether the panic message is recorded, and
@@ -45,37 +44,34 @@ This RFC introduces these new items.
 
 ## Using this feature
 
-The shortest form uses `ServiceMetrics`, the global sink that metrique provides,
-with the default settings.
-
-```rust
-use metrique_util::panic_metrics::PanicRecorder;
-
-PanicRecorder::default().install();
-```
-
-The sink is looked up when a panic happens, so this can run before or after
-`ServiceMetrics` is attached. When a panic happens, the recorder calls
-`try_sink` on the global. If nothing is attached, it drops the entry and logs a
-warning through `tracing`.
-
-To use a different sink, build a recorder with the sink your application already writes its other
+Build a recorder with the sink your application already writes its other
 metrics to, then call `install`. The recorder sets a panic hook that records the
-panic (via `record`) and then chains the hook that was set before it.
+panic (via `record`) and then chains the hook that was set before it. There is
+no default sink, so the caller always names one.
 
 ```rust
 use metrique_util::panic_metrics::PanicRecorder;
 
-PanicRecorder::builder()
-    .sink(my_sink.boxed())
+PanicRecorder::builder(my_sink.boxed())
     .build()?
     .install();
 ```
 
-If your application attaches its sink to a different global, use
-`.global_sink::<MyGlobal>()` instead of `.sink(..)`. The sink is looked up
-when a panic happens, so the recorder can be built before or after the sink is
-attached.
+To write to a global sink such as `ServiceMetrics`, pass
+`BoxEntrySink::lazy(ServiceMetrics::try_sink)`. The lazy sink looks up the
+global each time an entry is appended or flushed, so the recorder can be built
+before or after `ServiceMetrics` is attached. If nothing is attached when a
+panic happens, the entry is dropped.
+
+```rust
+use metrique::ServiceMetrics;
+use metrique::writer::{AttachGlobalEntrySink, BoxEntrySink};
+use metrique_util::panic_metrics::PanicRecorder;
+
+PanicRecorder::builder(BoxEntrySink::lazy(ServiceMetrics::try_sink))
+    .build()?
+    .install();
+```
 
 If your application needs its own panic hook, call `install` first, then set
 your hook and wrap the one `std::panic::take_hook` returns. That hook is the
@@ -83,7 +79,7 @@ recorder's: it records the panic, then calls the hook set before `install`.
 Your wrapper decides whether its own work runs before or after it.
 
 ```rust
-PanicRecorder::default().install();
+PanicRecorder::builder(my_sink.boxed()).build()?.install();
 
 let recorder_hook = std::panic::take_hook();
 std::panic::set_hook(Box::new(move |info| {
@@ -104,8 +100,8 @@ panic!()
 the panic hook (set by `install`, or your own)
    |-- recorder.record(info)
    |      |-- build a PanicMetrics entry from the hook info
-   |      |-- append the entry to the sink
-   |      |-- wait for the flush, up to the flush timeout
+   |      |-- on a helper thread: append the entry, then flush the sink
+   |      |-- wait for the helper thread, up to the flush timeout
    |-- the previous panic hook, or your other work
    v
 the hook returns, then Rust unwinds the panicking thread's stack
@@ -182,8 +178,7 @@ property. `build` returns an error if a static field or the dimension has an
 empty name, or a name already used by another field.
 
 ```rust
-PanicRecorder::builder()
-    .sink(my_sink.boxed())
+PanicRecorder::builder(my_sink.boxed())
     .static_field("Stage", "prod")
     .build()?
     .install();
@@ -209,24 +204,37 @@ struct MyPanicMetrics {
 
 ## Flush timeouts
 
-`record` starts the flush with the sink's `flush_async`, and waits for it on a
-helper thread, up to the time limit. The helper thread waits on the future with
-a small blocking wait built on the standard library (`std::task::Wake` and
-`std::thread::park`), so this needs no async runtime and also works on a tokio
-worker thread. The helper thread is
+`record` builds the entry on the panicking thread, then hands it to a helper
+thread. The helper thread appends the entry, starts the flush with the sink's
+`flush_async`, and waits for it. The panicking thread waits for the helper
+thread, up to the time limit.
+
+Appending on the helper thread matters for sinks that take a lock, such as
+`FlushImmediately`. That lock is not re-entrant. If the thread that panicked
+already holds it, appending from the panic hook would deadlock. On the helper
+thread, the append waits for the lock instead, and the panicking thread still
+stops waiting at the time limit.
+
+The helper thread waits on the flush future with a small blocking wait built on
+the standard library (`std::task::Wake` and `std::thread::park_timeout`), so
+this needs no async runtime and also works on a tokio worker thread. The wait
+stops at the same deadline, so a stuck flush does not leave the helper thread
+waiting forever. An `append` that blocks is not interrupted, so a sink whose
+append never returns still holds the helper thread. The helper thread is
 started with `std::thread::Builder::spawn`, which returns an error instead of
-panicking. If it cannot start, `record` skips the wait.
+panicking. If it cannot start, the entry is not recorded and a warning is
+logged.
 
 If the sink does not flush within the time limit, the panicking thread stops
-waiting and carries on. The entry may be lost, and the helper thread is left
-waiting on the flush. The recorder logs a warning through `tracing`, so that
-lost panic entries are visible. It logs a different warning if the flush itself
-panics. A panic on the helper thread is not recorded, so a failing sink cannot
-cause a loop.
+waiting and carries on, and the entry may be lost. The recorder logs a warning
+through `tracing`, so that lost panic entries are visible. It logs a different
+warning if the flush itself panics. A panic on the helper thread is not
+recorded, so a failing sink cannot cause a loop.
 
 The helper thread has no async runtime, so a sink whose flush needs one may not
-finish in time. Appending the entry runs on the panicking thread and is not
-covered by the time limit.
+finish in time. With a flush timeout of `Duration::ZERO`, the helper thread
+appends the entry but does not flush, and the panicking thread does not wait,
+so the entry is lost if the process exits first.
 
 ## Enabling the feature
 
@@ -237,36 +245,28 @@ Enable the `panic-metrics` feature on `metrique-util`:
 metrique-util = { version = "...", features = ["panic-metrics"] }
 ```
 
-The feature pulls in `metrique` with its `service-metrics` feature, for
-`ServiceMetrics` in `PanicRecorder::default()`, and `tracing`, for the warnings.
-Both are already optional dependencies of `metrique-util`. The flush wait uses
-only the standard library.
+The feature pulls in `metrique` and `tracing`, for the warnings. Both are
+already optional dependencies of `metrique-util`. The flush wait uses only the
+standard library.
 
 ## API
 
 ```rust
 /// Records panics as metrics entries on a sink.
 ///
-/// Build one with `PanicRecorder::default()` or `PanicRecorder::builder()`,
-/// then call `install`.
+/// Build one with `PanicRecorder::builder(sink)`, then call `install`.
 pub struct PanicRecorder { /* private fields */ }
 
-impl Default for PanicRecorder {
-    /// A recorder that writes to the global `ServiceMetrics` sink, with the
-    /// default settings. It never fails. When a panic happens it calls
-    /// `ServiceMetrics::try_sink`, and drops the entry with a `tracing` warning
-    /// if no sink is attached.
-    fn default() -> Self;
-}
-
 impl PanicRecorder {
-    /// Start building a recorder. Set a sink with `sink` or `global_sink`, change
-    /// any other settings, then call `build`.
-    pub fn builder() -> PanicRecorderBuilder;
+    /// Start building a recorder that writes to `sink`. Use the sink your
+    /// other metrics go to. For a global sink such as `ServiceMetrics`, pass
+    /// `BoxEntrySink::lazy(ServiceMetrics::try_sink)`.
+    pub fn builder(sink: BoxEntrySink) -> PanicRecorderBuilder;
 
-    /// Record one panic: build an entry from `info`, append it, and wait up to
-    /// the flush timeout for the sink to flush. Prefer `install`. Call this
-    /// from your own hook only if you do not want any earlier hook called.
+    /// Record one panic: build an entry from `info`, then append and flush it
+    /// on a helper thread, waiting up to the flush timeout. Prefer `install`.
+    /// Call this from your own hook only if you do not want any earlier hook
+    /// called.
     pub fn record(&self, info: &PanicHookInfo<'_>);
 
     /// Set a panic hook that calls `record`, then the hook that was set before
@@ -278,21 +278,12 @@ impl PanicRecorder {
 /// Settings for a `PanicRecorder`.
 ///
 /// Defaults: 2 second flush timeout, first 512 characters of the message,
-/// dimension `Event=Panic`. A sink is required.
+/// dimension `Event=Panic`.
 pub struct PanicRecorderBuilder { /* private */ }
 
 impl PanicRecorderBuilder {
-    /// The sink to write panic entries to. Use the sink your application
-    /// already writes its other metrics to.
-    pub fn sink(self, sink: BoxEntrySink) -> Self;
-
-    /// Use a global sink, such as `ServiceMetrics`. The recorder calls
-    /// `G::try_sink` when a panic happens, and drops the entry with a `tracing`
-    /// warning if no sink is attached.
-    pub fn global_sink<G: AttachGlobalEntrySink>(self) -> Self;
-
     /// How long the panicking thread waits for the sink to flush.
-    /// Default 2 seconds. `Duration::ZERO` does not wait.
+    /// Default 2 seconds. `Duration::ZERO` appends without flushing or waiting.
     pub fn flush_timeout(self, timeout: Duration) -> Self;
 
     /// Whether the panic message is recorded, and how much of it.
@@ -308,17 +299,14 @@ impl PanicRecorderBuilder {
     /// when the recorder is built. Use it for values such as the deployment stage.
     pub fn static_field(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
-    /// Finish building. Fails if no sink was set, or if a dimension or static
-    /// field name is empty or used twice (including the built-in field names).
-    /// A `global_sink` counts as set, even if nothing is attached to it yet.
+    /// Finish building. Fails if a dimension or static field name is empty or
+    /// used twice (including the built-in field names).
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError>;
 }
 
 /// Why a `PanicRecorder` could not be built.
 #[non_exhaustive]
 pub enum PanicRecorderError {
-    /// No sink was set. Call `sink` or `global_sink` on the builder.
-    MissingSink,
     /// A dimension or static field name is empty or already in use.
     #[non_exhaustive]
     InvalidFieldName { name: String },

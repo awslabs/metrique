@@ -9,10 +9,14 @@
 //! Call [`PanicRecorder::install`] once, early in `main`:
 //!
 //! ```
+//! use metrique::ServiceMetrics;
+//! use metrique::writer::{AttachGlobalEntrySink, BoxEntrySink};
 //! use metrique_util::panic_metrics::PanicRecorder;
 //!
 //! // Writes to the global `ServiceMetrics` sink, looked up at panic time.
-//! PanicRecorder::default().install();
+//! // Entries are dropped while nothing is attached to `ServiceMetrics`.
+//! let sink = BoxEntrySink::lazy(ServiceMetrics::try_sink);
+//! PanicRecorder::builder(sink).build().unwrap().install();
 //! ```
 //!
 //! If your application needs its own panic hook, set it after `install` and
@@ -21,9 +25,12 @@
 //! decides whether its own work runs before or after it.
 //!
 //! ```
+//! use metrique::ServiceMetrics;
+//! use metrique::writer::{AttachGlobalEntrySink, BoxEntrySink};
 //! use metrique_util::panic_metrics::PanicRecorder;
 //!
-//! PanicRecorder::default().install();
+//! let sink = BoxEntrySink::lazy(ServiceMetrics::try_sink);
+//! PanicRecorder::builder(sink).build().unwrap().install();
 //!
 //! let recorder_hook = std::panic::take_hook();
 //! std::panic::set_hook(Box::new(move |info| {
@@ -55,12 +62,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::task::{Context, Wake, Waker};
 use std::thread::Thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use metrique::ServiceMetrics;
 use metrique::emf::EntryDimensions;
 use metrique::unit_of_work::metrics;
-use metrique::writer::{AnyEntrySink, AttachGlobalEntrySink, BoxEntrySink, Entry, EntryWriter};
+use metrique::writer::{AnyEntrySink, BoxEntrySink, Entry, EntryWriter};
 
 const DEFAULT_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_MAX_MESSAGE_CHARS: usize = 512;
@@ -72,57 +78,41 @@ thread_local! {
 
 /// Records panics as metrics entries on a sink.
 ///
-/// Build one with [`PanicRecorder::default`] (global `ServiceMetrics` sink) or
-/// [`PanicRecorder::builder`], then call [`install`](Self::install).
+/// Build one with [`PanicRecorder::builder`], then call
+/// [`install`](Self::install).
 #[derive(Debug)]
 pub struct PanicRecorder {
-    sink: SinkSource,
+    sink: BoxEntrySink,
     flush_timeout: Duration,
     message: PanicMessage,
     fields: Arc<RecorderFields>,
 }
 
-#[derive(Debug)]
-enum SinkSource {
-    Sink(BoxEntrySink),
-    Global(fn() -> Option<BoxEntrySink>),
-}
-
-impl Default for PanicRecorder {
-    /// A recorder for the global `ServiceMetrics` sink with default settings.
-    ///
-    /// The sink is looked up at panic time, so this works before or after
-    /// `ServiceMetrics` is attached. If nothing is attached, the entry is
-    /// dropped with a `tracing` warning.
-    fn default() -> Self {
-        PanicRecorderBuilder::new()
-            .global_sink::<ServiceMetrics>()
-            .build()
-            .expect("default settings are valid")
-    }
-}
-
 impl PanicRecorder {
-    /// Start building a recorder.
+    /// Start building a recorder that writes to `sink`. Use the sink your
+    /// other metrics go to.
+    ///
+    /// For a global sink such as `ServiceMetrics`, pass
+    /// `BoxEntrySink::lazy(ServiceMetrics::try_sink)` to look it up at panic
+    /// time.
     ///
     /// ```
     /// use metrique_util::panic_metrics::PanicRecorder;
     /// # use metrique::writer::{BoxEntry, BoxEntrySink, sink::VecEntrySink};
     /// # let my_sink = BoxEntrySink::new(VecEntrySink::<BoxEntry>::new());
     ///
-    /// let recorder = PanicRecorder::builder()
-    ///     .sink(my_sink)
+    /// let recorder = PanicRecorder::builder(my_sink)
     ///     .static_field("Stage", "prod")
     ///     .build()
     ///     .unwrap();
     /// recorder.install();
     /// ```
-    pub fn builder() -> PanicRecorderBuilder {
-        PanicRecorderBuilder::new()
+    pub fn builder(sink: BoxEntrySink) -> PanicRecorderBuilder {
+        PanicRecorderBuilder::new(sink)
     }
 
-    /// Record one panic: build an entry from `info`, append it, and wait up to
-    /// the flush timeout for the sink to flush.
+    /// Record one panic: build an entry from `info`, then append and flush it
+    /// on a helper thread, waiting up to the flush timeout.
     ///
     /// Prefer [`install`](Self::install). Call `record` from your own hook
     /// only if you do not want any earlier hook called.
@@ -133,20 +123,8 @@ impl PanicRecorder {
         if IN_FLUSH_THREAD.with(Cell::get) {
             return;
         }
-        let sink = match &self.sink {
-            SinkSource::Sink(sink) => sink.clone(),
-            SinkSource::Global(try_sink) => match try_sink() {
-                Some(sink) => sink,
-                None => {
-                    tracing::warn!("panic not recorded: no sink is attached to the global sink");
-                    return;
-                }
-            },
-        };
-        drop(PanicMetrics::from_hook_info(info, self).append_on_drop(sink.clone()));
-        if !self.flush_timeout.is_zero() {
-            flush_with_timeout(&sink, self.flush_timeout);
-        }
+        let entry = PanicMetrics::from_hook_info(info, self);
+        append_and_flush(entry, self.sink.clone(), self.flush_timeout);
     }
 
     /// Set a panic hook that calls [`record`](Self::record), then the hook
@@ -167,10 +145,10 @@ impl PanicRecorder {
 /// Builds a [`PanicRecorder`].
 ///
 /// Defaults: 2 second flush timeout, first 512 characters of the message,
-/// dimension `Event=Panic`. A sink is required.
+/// dimension `Event=Panic`.
 #[derive(Debug)]
 pub struct PanicRecorderBuilder {
-    sink: Option<SinkSource>,
+    sink: BoxEntrySink,
     flush_timeout: Duration,
     message: PanicMessage,
     dimension: (String, String),
@@ -178,9 +156,9 @@ pub struct PanicRecorderBuilder {
 }
 
 impl PanicRecorderBuilder {
-    fn new() -> Self {
+    fn new(sink: BoxEntrySink) -> Self {
         Self {
-            sink: None,
+            sink,
             flush_timeout: DEFAULT_FLUSH_TIMEOUT,
             message: PanicMessage::include_chars(DEFAULT_MAX_MESSAGE_CHARS),
             dimension: ("Event".to_owned(), "Panic".to_owned()),
@@ -188,28 +166,18 @@ impl PanicRecorderBuilder {
         }
     }
 
-    /// Write entries to `sink`. Use the sink your other metrics go to.
-    pub fn sink(mut self, sink: BoxEntrySink) -> Self {
-        self.sink = Some(SinkSource::Sink(sink));
-        self
-    }
-
-    /// Write entries to the global sink `G`, looked up at panic time.
-    ///
-    /// If nothing is attached to `G` then, the entry is dropped with a
-    /// `tracing` warning.
-    pub fn global_sink<G: AttachGlobalEntrySink>(mut self) -> Self {
-        self.sink = Some(SinkSource::Global(G::try_sink));
-        self
-    }
-
     /// How long the panicking thread waits for the flush. Default 2 seconds.
     /// `Duration::ZERO` skips the wait.
     ///
-    /// The flush runs on a helper thread with no async runtime. If it does not
-    /// finish in time, the entry may be lost, a `tracing` warning is logged,
-    /// and the helper thread is left waiting on the flush. Appending the entry
-    /// runs on the panicking thread and is not covered by the timeout.
+    /// Append and flush run on a helper thread with no async runtime, so a sink
+    /// lock held by the panicking thread cannot deadlock the hook. If they do
+    /// not finish in time, the entry may be lost and a `tracing` warning is
+    /// logged. The helper thread stops polling the flush at the timeout, but an
+    /// `append` that blocks is not interrupted.
+    ///
+    /// With `Duration::ZERO` the entry is appended on the helper thread but not
+    /// flushed, and the hook does not wait, so the entry is lost if the process
+    /// exits first.
     pub fn flush_timeout(mut self, timeout: Duration) -> Self {
         self.flush_timeout = timeout;
         self
@@ -239,10 +207,9 @@ impl PanicRecorderBuilder {
 
     /// Finish building.
     ///
-    /// Fails if no sink was set, or if a dimension or static field name is
-    /// empty or used twice (including the built-in field names).
+    /// Fails if a dimension or static field name is empty or used twice
+    /// (including the built-in field names).
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError> {
-        let sink = self.sink.ok_or(PanicRecorderError::MissingSink)?;
         let (dimension_name, dimension_value) = self.dimension;
         let mut seen: Vec<&str> = BUILT_IN_FIELDS.to_vec();
         for name in std::iter::once(&dimension_name).chain(self.static_fields.iter().map(|f| &f.0))
@@ -256,7 +223,7 @@ impl PanicRecorderBuilder {
             dimension_name.clone(),
         )])]));
         Ok(PanicRecorder {
-            sink,
+            sink: self.sink,
             flush_timeout: self.flush_timeout,
             message: self.message,
             fields: Arc::new(RecorderFields {
@@ -273,8 +240,6 @@ impl PanicRecorderBuilder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PanicRecorderError {
-    /// No sink was set. Call `sink` or `global_sink`.
-    MissingSink,
     /// A dimension or static field name is empty or already in use.
     #[non_exhaustive]
     InvalidFieldName {
@@ -286,7 +251,6 @@ pub enum PanicRecorderError {
 impl fmt::Display for PanicRecorderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingSink => f.write_str("no sink was set on the PanicRecorderBuilder"),
             Self::InvalidFieldName { name } => {
                 write!(f, "field name {name:?} is empty or already in use")
             }
@@ -370,7 +334,7 @@ impl PanicMetrics {
     ///     panic: PanicMetrics,
     /// }
     ///
-    /// let recorder = PanicRecorder::builder().sink(sink.clone()).build().unwrap();
+    /// let recorder = PanicRecorder::builder(sink.clone()).build().unwrap();
     /// std::panic::set_hook(Box::new(move |info| {
     ///     let panic = PanicMetrics::from_hook_info(info, &recorder);
     ///     MyPanicMetrics { request_kind: "Get", panic }.append_on_drop(sink.clone());
@@ -425,18 +389,24 @@ impl Entry for SharedRecorderFields {
     }
 }
 
-fn flush_with_timeout(sink: &BoxEntrySink, timeout: Duration) {
-    let flush = AnyEntrySink::flush_async(sink);
+fn append_and_flush(entry: PanicMetrics, sink: BoxEntrySink, timeout: Duration) {
+    let deadline = Instant::now().checked_add(timeout);
     let (done_tx, done_rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("panic-metrics-flush".into())
         .spawn(move || {
             IN_FLUSH_THREAD.with(|f| f.set(true));
-            block_on(flush);
+            drop(entry.append_on_drop(sink.clone()));
+            if !timeout.is_zero() {
+                block_on(AnyEntrySink::flush_async(&sink), deadline);
+            }
             let _ = done_tx.send(());
         });
     if spawned.is_err() {
-        tracing::warn!("panic entry not flushed: could not start the flush thread");
+        tracing::warn!("panic not recorded: could not start the flush thread");
+        return;
+    }
+    if timeout.is_zero() {
         return;
     }
     match done_rx.recv_timeout(timeout) {
@@ -461,11 +431,21 @@ impl Wake for ThreadWaker {
     }
 }
 
-fn block_on(future: impl Future<Output = ()>) {
+// Polls `future` until it finishes or `deadline` passes. `None` means no deadline.
+fn block_on(future: impl Future<Output = ()>, deadline: Option<Instant>) {
     let mut future = pin!(future);
     let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
     let mut cx = Context::from_waker(&waker);
     while future.as_mut().poll(&mut cx).is_pending() {
-        std::thread::park();
+        match deadline {
+            None => std::thread::park(),
+            Some(deadline) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return;
+                }
+                std::thread::park_timeout(deadline - now);
+            }
+        }
     }
 }
