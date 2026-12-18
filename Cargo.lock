@@ -2015,6 +2015,7 @@ dependencies = [
  "crossbeam-queue",
  "divan",
  "http 1.5.0",
+ "insta",
  "metrique",
  "metrique-core",
  "metrique-util",

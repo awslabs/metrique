@@ -225,7 +225,7 @@ jobs:
               --features "$(scripts/features-with-metrics.sh "$version")"
           done
           RUSTFLAGS="--cfg metrique_require_explicit_impls --cfg tokio_unstable" \
-            cargo check -p metrique-util --features state,pending-sink,sysinfo-bridge
+            cargo check -p metrique-util --features state,pending-sink,sysinfo-bridge,panic-metrics
 
   ci-pass:
     name: CI Pass

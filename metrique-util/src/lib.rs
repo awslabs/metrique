@@ -64,6 +64,10 @@ pub use sysinfo_reporter::{
     AttachGlobalEntrySinkSysinfoExt, SysinfoMetrics, SysinfoMetricsConfig, SysinfoSnapshot,
 };
 
+#[cfg(feature = "panic-metrics")]
+#[cfg_attr(docsrs, doc(cfg(feature = "panic-metrics")))]
+pub mod panic_metrics;
+
 #[cfg(feature = "pending-sink")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pending-sink")))]
 pub mod pending_sink;
