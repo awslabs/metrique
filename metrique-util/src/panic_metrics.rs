@@ -54,12 +54,13 @@
 //! stack overflow or an out-of-memory kill.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::panic::PanicHookInfo;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Wake, Waker};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -74,7 +75,14 @@ const BUILT_IN_FIELDS: [&str; 4] = ["PanicCount", "Location", "Thread", "Message
 
 thread_local! {
     static IN_FLUSH_THREAD: Cell<bool> = const { Cell::new(false) };
+    // On a thread that panicked: for each recorder (by id), the last helper
+    // thread it started from this thread. The helper holds the only strong
+    // reference until its append returns, so a live `Weak` means that append is
+    // still running. Limits each recorder to one helper per thread at a time.
+    static RUNNING_HELPERS: RefCell<Vec<(usize, Weak<()>)>> = const { RefCell::new(Vec::new()) };
 }
+
+static NEXT_RECORDER_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Records panics as metrics entries on a sink.
 ///
@@ -86,6 +94,7 @@ pub struct PanicRecorder {
     flush_timeout: Duration,
     message: PanicMessage,
     fields: Arc<RecorderFields>,
+    id: usize,
 }
 
 impl PanicRecorder {
@@ -111,20 +120,42 @@ impl PanicRecorder {
         PanicRecorderBuilder::new(sink)
     }
 
-    /// Record one panic: build an entry from `info`, then append and flush it
-    /// on a helper thread, waiting up to the flush timeout.
+    /// Record one panic: build an entry from `info`, append it to the sink,
+    /// and wait up to the flush timeout for the sink to flush.
     ///
     /// Prefer [`install`](Self::install). Call `record` from your own hook
     /// only if you do not want any earlier hook called.
     ///
-    /// Panics raised by the sink's own flush are not recorded, so a failing
-    /// sink cannot cause a loop.
+    /// A panic raised by the sink while it writes the entry is not recorded.
+    /// If a thread panics again while the sink is still appending that
+    /// thread's previous entry, the new panic is not recorded and a `tracing`
+    /// warning is logged.
     pub fn record(&self, info: &PanicHookInfo<'_>) {
         if IN_FLUSH_THREAD.with(Cell::get) {
             return;
         }
+        let helper = Arc::new(());
+        // `try_with` fails only while this thread's locals are being destroyed;
+        // record without the limit then.
+        let busy = RUNNING_HELPERS
+            .try_with(|running| {
+                let mut running = running.borrow_mut();
+                running.retain(|(_, h)| h.strong_count() > 0);
+                if running.iter().any(|(id, _)| *id == self.id) {
+                    return true;
+                }
+                running.push((self.id, Arc::downgrade(&helper)));
+                false
+            })
+            .unwrap_or(false);
+        if busy {
+            tracing::warn!(
+                "panic not recorded: the previous panic on this thread is still being appended"
+            );
+            return;
+        }
         let entry = PanicMetrics::from_hook_info(info, self);
-        append_and_flush(entry, self.sink.clone(), self.flush_timeout);
+        append_and_flush(entry, self.sink.clone(), self.flush_timeout, helper);
     }
 
     /// Set a panic hook that calls [`record`](Self::record), then the hook
@@ -166,18 +197,17 @@ impl PanicRecorderBuilder {
         }
     }
 
-    /// How long the panicking thread waits for the flush. Default 2 seconds.
-    /// `Duration::ZERO` skips the wait.
+    /// How long the panicking thread waits for the sink to flush. Default 2
+    /// seconds.
     ///
-    /// Append and flush run on a helper thread with no async runtime, so a sink
-    /// lock held by the panicking thread cannot deadlock the hook. If they do
-    /// not finish in time, the entry may be lost and a `tracing` warning is
-    /// logged. The helper thread stops polling the flush at the timeout, but an
-    /// `append` that blocks is not interrupted.
+    /// If the sink does not flush in time, the entry may be lost and a
+    /// `tracing` warning is logged. The flush runs without an async runtime,
+    /// so a sink whose flush needs one may not finish in time.
     ///
-    /// With `Duration::ZERO` the entry is appended on the helper thread but not
-    /// flushed, and the hook does not wait, so the entry is lost if the process
-    /// exits first.
+    /// `Duration::ZERO` appends the entry without flushing or waiting, so the
+    /// entry is lost if the process exits first. With `panic = "abort"` the
+    /// process ends as soon as the hook returns, so [`build`](Self::build)
+    /// rejects a zero timeout.
     pub fn flush_timeout(mut self, timeout: Duration) -> Self {
         self.flush_timeout = timeout;
         self
@@ -208,8 +238,10 @@ impl PanicRecorderBuilder {
     /// Finish building.
     ///
     /// Fails if a dimension or static field name is empty or used twice
-    /// (including the built-in field names).
+    /// (including the built-in field names), or if the flush timeout is zero
+    /// and the program is built with `panic = "abort"`.
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError> {
+        check_flush_timeout(self.flush_timeout, cfg!(panic = "abort"))?;
         let (dimension_name, dimension_value) = self.dimension;
         let mut seen: Vec<&str> = BUILT_IN_FIELDS.to_vec();
         for name in std::iter::once(&dimension_name).chain(self.static_fields.iter().map(|f| &f.0))
@@ -232,6 +264,7 @@ impl PanicRecorderBuilder {
                 dimension_value,
                 static_fields: self.static_fields,
             }),
+            id: NEXT_RECORDER_ID.fetch_add(1, Ordering::Relaxed),
         })
     }
 }
@@ -246,6 +279,10 @@ pub enum PanicRecorderError {
         /// The rejected name.
         name: String,
     },
+    /// The flush timeout is zero and the program is built with
+    /// `panic = "abort"`. The process would abort before the entry is
+    /// written, so no panic would be recorded.
+    ZeroFlushTimeoutWithAbort,
 }
 
 impl fmt::Display for PanicRecorderError {
@@ -254,8 +291,22 @@ impl fmt::Display for PanicRecorderError {
             Self::InvalidFieldName { name } => {
                 write!(f, "field name {name:?} is empty or already in use")
             }
+            Self::ZeroFlushTimeoutWithAbort => write!(
+                f,
+                "a zero flush timeout records nothing with panic = \"abort\": \
+                 the process aborts before the entry is written"
+            ),
         }
     }
+}
+
+// Split out from `build` so both panic strategies can be tested; tests always
+// build with `panic = "unwind"`.
+fn check_flush_timeout(timeout: Duration, panic_abort: bool) -> Result<(), PanicRecorderError> {
+    if panic_abort && timeout.is_zero() {
+        return Err(PanicRecorderError::ZeroFlushTimeoutWithAbort);
+    }
+    Ok(())
 }
 
 impl std::error::Error for PanicRecorderError {}
@@ -389,14 +440,35 @@ impl Entry for SharedRecorderFields {
     }
 }
 
-fn append_and_flush(entry: PanicMetrics, sink: BoxEntrySink, timeout: Duration) {
+// Append and flush run on a helper thread, so a sink lock held by the
+// panicking thread (such as `FlushImmediately`'s) cannot deadlock the hook. The
+// helper has no async runtime; it polls the flush with `block_on` and stops at
+// the deadline. An `append` that blocks is not interrupted. A panic on the
+// helper is not recorded (`IN_FLUSH_THREAD`), so a failing sink cannot loop.
+//
+// `helper` is dropped as soon as the append returns (or panics, or the helper
+// thread fails to start), which lets the panicking thread start another
+// helper. The flush that follows is bounded by the deadline, so it does not
+// need to hold the slot.
+fn append_and_flush(entry: PanicMetrics, sink: BoxEntrySink, timeout: Duration, helper: Arc<()>) {
     let deadline = Instant::now().checked_add(timeout);
+    // Only one message is ever sent. `std::sync::mpsc` is used because std has
+    // no stable oneshot, and the hook needs a blocking `recv_timeout` without
+    // an async runtime (tokio's `oneshot::blocking_recv` has no timeout and
+    // panics on a runtime thread). If the helper panics, `done_tx` is dropped
+    // unsent and `recv_timeout` reports `Disconnected`.
     let (done_tx, done_rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("panic-metrics-flush".into())
         .spawn(move || {
+            // Declared after `done_tx`, so if the append or flush panics,
+            // `helper` is dropped first and the slot is free by the time the
+            // hook sees `Disconnected`.
+            let done_tx = done_tx;
+            let helper = helper;
             IN_FLUSH_THREAD.with(|f| f.set(true));
             drop(entry.append_on_drop(sink.clone()));
+            drop(helper);
             if !timeout.is_zero() {
                 block_on(AnyEntrySink::flush_async(&sink), deadline);
             }
@@ -447,5 +519,20 @@ fn block_on(future: impl Future<Output = ()>, deadline: Option<Instant>) {
                 std::thread::park_timeout(deadline - now);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_flush_timeout_is_rejected_only_with_panic_abort() {
+        assert_eq!(
+            check_flush_timeout(Duration::ZERO, true),
+            Err(PanicRecorderError::ZeroFlushTimeoutWithAbort)
+        );
+        assert_eq!(check_flush_timeout(Duration::ZERO, false), Ok(()));
+        assert_eq!(check_flush_timeout(Duration::from_millis(1), true), Ok(()));
     }
 }

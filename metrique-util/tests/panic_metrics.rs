@@ -406,6 +406,128 @@ fn a_sink_lock_held_by_the_panicking_thread_does_not_deadlock() {
     assert_eq!(*appends.lock().unwrap_or_else(|e| e.into_inner()), 1);
 }
 
+#[test]
+fn a_thread_has_at_most_one_flush_thread_at_a_time() {
+    for timeout in [Duration::ZERO, Duration::from_millis(50)] {
+        let _guard = hook_lock();
+        let appends = Arc::new(Mutex::new(0));
+        PanicRecorder::builder(BoxEntrySink::new(LockingSink(appends.clone())))
+            .flush_timeout(timeout)
+            .build()
+            .unwrap()
+            .install();
+
+        // Holding the sink lock blocks the first helper thread in `append`,
+        // past the timeout. Later panics on this thread must not start more.
+        let held = appends.lock().unwrap();
+        for _ in 0..10 {
+            let _ = catch_unwind(|| panic!("tight loop"));
+        }
+        drop(held);
+
+        let start = Instant::now();
+        while *appends.lock().unwrap() == 0 && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*appends.lock().unwrap(), 1, "timeout {timeout:?}");
+
+        // Once that helper thread has finished, the next panic is recorded.
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = catch_unwind(|| panic!("after"));
+        let start = Instant::now();
+        while *appends.lock().unwrap() == 1 && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(take_hook());
+        assert_eq!(*appends.lock().unwrap(), 2, "timeout {timeout:?}");
+    }
+}
+
+// Appends at once and counts them, but never finishes a flush.
+struct SlowFlushSink(Arc<AtomicUsize>);
+
+impl EntrySink<BoxEntry> for SlowFlushSink {
+    fn append(&self, _entry: BoxEntry) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn flush_async(&self) -> FlushWait {
+        FlushWait::from_future(std::future::pending())
+    }
+}
+
+#[test]
+fn a_slow_flush_does_not_drop_later_panics_on_the_thread() {
+    let _guard = hook_lock();
+    let appends = Arc::new(AtomicUsize::new(0));
+    PanicRecorder::builder(BoxEntrySink::new(SlowFlushSink(appends.clone())))
+        .flush_timeout(Duration::from_millis(20))
+        .build()
+        .unwrap()
+        .install();
+
+    for _ in 0..20 {
+        let _ = catch_unwind(|| panic!("slow flush"));
+    }
+    drop(take_hook());
+
+    assert_eq!(appends.load(Ordering::SeqCst), 20);
+}
+
+#[test]
+fn a_stuck_recorder_does_not_stop_another_recorder() {
+    let _guard = hook_lock();
+    let stuck_appends = Arc::new(Mutex::new(0));
+    PanicRecorder::builder(BoxEntrySink::new(LockingSink(stuck_appends.clone())))
+        .flush_timeout(Duration::from_millis(50))
+        .build()
+        .unwrap()
+        .install();
+    let t = test_entry_sink();
+    recorder(&t).install();
+
+    let held = stuck_appends.lock().unwrap();
+    for _ in 0..3 {
+        let _ = catch_unwind(|| panic!("two recorders"));
+    }
+    drop(held);
+    drop(take_hook());
+
+    assert_eq!(t.inspector.entries().len(), 3);
+}
+
+// Panics on the first append, then counts the rest.
+struct PanicOnFirstAppend(Arc<AtomicUsize>);
+
+impl EntrySink<BoxEntry> for PanicOnFirstAppend {
+    fn append(&self, _entry: BoxEntry) {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            panic!("append failed");
+        }
+    }
+
+    fn flush_async(&self) -> FlushWait {
+        FlushWait::ready()
+    }
+}
+
+#[test]
+fn a_panicking_append_frees_the_thread_for_the_next_panic() {
+    let _guard = hook_lock();
+    let appends = Arc::new(AtomicUsize::new(0));
+    PanicRecorder::builder(BoxEntrySink::new(PanicOnFirstAppend(appends.clone())))
+        .flush_timeout(Duration::from_millis(200))
+        .build()
+        .unwrap()
+        .install();
+
+    let _ = catch_unwind(|| panic!("first"));
+    let _ = catch_unwind(|| panic!("second"));
+    drop(take_hook());
+
+    assert_eq!(appends.load(Ordering::SeqCst), 2);
+}
+
 struct EmptyEntry;
 
 impl Entry for EmptyEntry {

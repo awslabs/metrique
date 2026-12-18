@@ -234,7 +234,19 @@ recorded, so a failing sink cannot cause a loop.
 The helper thread has no async runtime, so a sink whose flush needs one may not
 finish in time. With a flush timeout of `Duration::ZERO`, the helper thread
 appends the entry but does not flush, and the panicking thread does not wait,
-so the entry is lost if the process exits first.
+so the entry is lost if the process exits first. Zero is only useful when the
+process survives the panic. With `panic = "abort"` the process always ends when
+the hook returns, so `build` rejects a zero timeout (detected with
+`cfg!(panic = "abort")`).
+
+Each thread has at most one helper thread appending for a given recorder at a
+time. The helper frees its slot as soon as the append returns; the flush after
+it is already bounded by the deadline. If a thread panics again while its
+previous append is still running, for example because the sink's `append` is
+stuck, the new panic is not recorded and a warning is logged. This keeps a
+tight loop of panics on a thread from starting an unbounded number of helper
+threads. Each recorder has its own slot, so a stuck sink on one recorder does
+not stop another recorder from recording.
 
 ## Enabling the feature
 
@@ -300,7 +312,8 @@ impl PanicRecorderBuilder {
     pub fn static_field(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
     /// Finish building. Fails if a dimension or static field name is empty or
-    /// used twice (including the built-in field names).
+    /// used twice (including the built-in field names), or if the flush
+    /// timeout is zero and the program is built with `panic = "abort"`.
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError>;
 }
 
@@ -310,6 +323,9 @@ pub enum PanicRecorderError {
     /// A dimension or static field name is empty or already in use.
     #[non_exhaustive]
     InvalidFieldName { name: String },
+    /// The flush timeout is zero and the program is built with
+    /// `panic = "abort"`, so no panic would be recorded.
+    ZeroFlushTimeoutWithAbort,
 }
 
 /// Whether to record the panic message.
