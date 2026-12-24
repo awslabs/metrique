@@ -377,6 +377,62 @@ fn a_stuck_flush_waits_at_most_the_timeout_and_the_flush_thread_stops() {
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
 }
 
+// Collects what `tracing` writes on the current thread.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logs {
+    fn capture(&self, body: impl FnOnce()) {
+        let logs = self.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || logs.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, body);
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+#[test]
+fn a_flush_that_misses_the_timeout_logs_a_warning() {
+    let _guard = hook_lock();
+    let logs = Logs::default();
+    let t = test_entry_sink();
+    recorder(&t).install();
+    logs.capture(|| {
+        let _ = catch_unwind(|| panic!("flushed in time"));
+    });
+    drop(take_hook());
+    let text = logs.text();
+    assert!(!text.contains("did not flush in time"), "{text}");
+
+    PanicRecorder::builder(BoxEntrySink::new(StuckSink(Arc::default())))
+        .flush_timeout(Duration::from_millis(50))
+        .build()
+        .unwrap()
+        .install();
+    logs.capture(|| {
+        let _ = catch_unwind(|| panic!("stuck flush"));
+    });
+    drop(take_hook());
+    let text = logs.text();
+    assert!(text.contains("did not flush in time"), "{text}");
+}
+
 #[test]
 fn a_sink_lock_held_by_the_panicking_thread_does_not_deadlock() {
     let _guard = hook_lock();
@@ -457,7 +513,7 @@ impl EntrySink<BoxEntry> for SlowFlushSink {
 }
 
 #[test]
-fn a_slow_flush_does_not_drop_later_panics_on_the_thread() {
+fn a_timed_out_flush_frees_the_thread_for_the_next_panic() {
     let _guard = hook_lock();
     let appends = Arc::new(AtomicUsize::new(0));
     PanicRecorder::builder(BoxEntrySink::new(SlowFlushSink(appends.clone())))
@@ -466,12 +522,71 @@ fn a_slow_flush_does_not_drop_later_panics_on_the_thread() {
         .unwrap()
         .install();
 
-    for _ in 0..20 {
-        let _ = catch_unwind(|| panic!("slow flush"));
+    // A panic right after a timed-out flush is skipped until that flush thread exits.
+    for round in 1..=5 {
+        let start = Instant::now();
+        while appends.load(Ordering::SeqCst) < round && start.elapsed() < Duration::from_secs(2) {
+            let _ = catch_unwind(|| panic!("slow flush"));
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     drop(take_hook());
 
-    assert_eq!(appends.load(Ordering::SeqCst), 20);
+    assert_eq!(appends.load(Ordering::SeqCst), 5);
+}
+
+// Counts appends at once, but its flush blocks inside `poll` while `gate` is locked.
+struct BlockingFlushSink {
+    appends: Arc<AtomicUsize>,
+    gate: Arc<Mutex<()>>,
+}
+
+impl EntrySink<BoxEntry> for BlockingFlushSink {
+    fn append(&self, _entry: BoxEntry) {
+        self.appends.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn flush_async(&self) -> FlushWait {
+        let gate = self.gate.clone();
+        FlushWait::from_future(async move {
+            drop(gate.lock().unwrap_or_else(|e| e.into_inner()));
+        })
+    }
+}
+
+#[test]
+fn a_flush_that_blocks_in_poll_still_allows_one_flush_thread_at_a_time() {
+    let _guard = hook_lock();
+    let appends = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Mutex::new(()));
+    PanicRecorder::builder(BoxEntrySink::new(BlockingFlushSink {
+        appends: appends.clone(),
+        gate: gate.clone(),
+    }))
+    .flush_timeout(Duration::from_millis(50))
+    .build()
+    .unwrap()
+    .install();
+
+    let held = gate.lock().unwrap();
+    for _ in 0..10 {
+        let _ = catch_unwind(|| panic!("tight loop"));
+    }
+    let start = Instant::now();
+    while appends.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(appends.load(Ordering::SeqCst), 1);
+    drop(held);
+
+    // Once that flush thread exits, the next panic is recorded.
+    let start = Instant::now();
+    while appends.load(Ordering::SeqCst) < 2 && start.elapsed() < Duration::from_secs(2) {
+        let _ = catch_unwind(|| panic!("after"));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(take_hook());
+    assert_eq!(appends.load(Ordering::SeqCst), 2);
 }
 
 #[test]

@@ -219,11 +219,11 @@ The helper thread waits on the flush future with a small blocking wait built on
 the standard library (`std::task::Wake` and `std::thread::park_timeout`), so
 this needs no async runtime and also works on a tokio worker thread. The wait
 stops at the same deadline, so a stuck flush does not leave the helper thread
-waiting forever. An `append` that blocks is not interrupted, so a sink whose
-append never returns still holds the helper thread. The helper thread is
-started with `std::thread::Builder::spawn`, which returns an error instead of
-panicking. If it cannot start, the entry is not recorded and a warning is
-logged.
+waiting forever. An `append` or a `poll` that blocks is not interrupted, so a
+sink whose append or flush never returns still holds the helper thread. The
+helper thread is started with `std::thread::Builder::spawn`, which returns an
+error instead of panicking. If it cannot start, the entry is not recorded and a
+warning is logged.
 
 If the sink does not flush within the time limit, the panicking thread stops
 waiting and carries on, and the entry may be lost. The recorder logs a warning
@@ -239,14 +239,16 @@ process survives the panic. With `panic = "abort"` the process always ends when
 the hook returns, so `build` rejects a zero timeout (detected with
 `cfg!(panic = "abort")`).
 
-Each thread has at most one helper thread appending for a given recorder at a
-time. The helper frees its slot as soon as the append returns; the flush after
-it is already bounded by the deadline. If a thread panics again while its
-previous append is still running, for example because the sink's `append` is
-stuck, the new panic is not recorded and a warning is logged. This keeps a
-tight loop of panics on a thread from starting an unbounded number of helper
-threads. Each recorder has its own slot, so a stuck sink on one recorder does
-not stop another recorder from recording.
+Each thread has at most one helper thread for a given recorder at a time. The
+helper frees its slot once its append and flush return. If a thread panics
+again while its previous helper is still running, for example because the
+sink's `append` or flush is stuck, the new panic is not recorded and a warning
+is logged. This keeps a tight loop of panics on a thread from starting an
+unbounded number of helper threads. The slot is also held for a moment after a
+flush misses the time limit, until its helper thread exits, so when the sink
+cannot flush in time, panics that follow each other closely on one thread may
+not all be recorded. Each recorder has its own slot, so a stuck sink on one
+recorder does not stop another recorder from recording.
 
 ## Enabling the feature
 

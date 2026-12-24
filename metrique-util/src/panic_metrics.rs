@@ -77,8 +77,9 @@ thread_local! {
     static IN_FLUSH_THREAD: Cell<bool> = const { Cell::new(false) };
     // On a thread that panicked: for each recorder (by id), the last helper
     // thread it started from this thread. The helper holds the only strong
-    // reference until its append returns, so a live `Weak` means that append is
-    // still running. Limits each recorder to one helper per thread at a time.
+    // reference until its append and flush return, so a live `Weak` means that
+    // helper is still running. Limits each recorder to one helper per thread
+    // at a time.
     static RUNNING_HELPERS: RefCell<Vec<(usize, Weak<()>)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -127,9 +128,9 @@ impl PanicRecorder {
     /// only if you do not want any earlier hook called.
     ///
     /// A panic raised by the sink while it writes the entry is not recorded.
-    /// If a thread panics again while the sink is still appending that
-    /// thread's previous entry, the new panic is not recorded and a `tracing`
-    /// warning is logged.
+    /// If a thread panics again while the sink is still appending or flushing
+    /// that thread's previous entry, the new panic is not recorded and a
+    /// `tracing` warning is logged.
     pub fn record(&self, info: &PanicHookInfo<'_>) {
         if IN_FLUSH_THREAD.with(Cell::get) {
             return;
@@ -150,7 +151,7 @@ impl PanicRecorder {
             .unwrap_or(false);
         if busy {
             tracing::warn!(
-                "panic not recorded: the previous panic on this thread is still being appended"
+                "panic not recorded: the previous panic on this thread is still being recorded"
             );
             return;
         }
@@ -443,13 +444,14 @@ impl Entry for SharedRecorderFields {
 // Append and flush run on a helper thread, so a sink lock held by the
 // panicking thread (such as `FlushImmediately`'s) cannot deadlock the hook. The
 // helper has no async runtime; it polls the flush with `block_on` and stops at
-// the deadline. An `append` that blocks is not interrupted. A panic on the
-// helper is not recorded (`IN_FLUSH_THREAD`), so a failing sink cannot loop.
+// the deadline. An `append` or a `poll` that blocks is not interrupted. A panic
+// on the helper is not recorded (`IN_FLUSH_THREAD`), so a failing sink cannot
+// loop.
 //
-// `helper` is dropped as soon as the append returns (or panics, or the helper
-// thread fails to start), which lets the panicking thread start another
-// helper. The flush that follows is bounded by the deadline, so it does not
-// need to hold the slot.
+// `helper` is dropped once the flush returns (or the helper panics, or fails
+// to start), which lets the panicking thread start another helper. It is held
+// through the flush because a `poll` that blocks is not stopped by the
+// deadline.
 fn append_and_flush(entry: PanicMetrics, sink: BoxEntrySink, timeout: Duration, helper: Arc<()>) {
     let deadline = Instant::now().checked_add(timeout);
     // Only one message is ever sent. `std::sync::mpsc` is used because std has
@@ -468,11 +470,13 @@ fn append_and_flush(entry: PanicMetrics, sink: BoxEntrySink, timeout: Duration, 
             let helper = helper;
             IN_FLUSH_THREAD.with(|f| f.set(true));
             drop(entry.append_on_drop(sink.clone()));
+            let outcome = if timeout.is_zero() {
+                FlushOutcome::Completed
+            } else {
+                block_on(AnyEntrySink::flush_async(&sink), deadline)
+            };
             drop(helper);
-            if !timeout.is_zero() {
-                block_on(AnyEntrySink::flush_async(&sink), deadline);
-            }
-            let _ = done_tx.send(());
+            let _ = done_tx.send(outcome);
         });
     if spawned.is_err() {
         tracing::warn!("panic not recorded: could not start the flush thread");
@@ -482,8 +486,8 @@ fn append_and_flush(entry: PanicMetrics, sink: BoxEntrySink, timeout: Duration, 
         return;
     }
     match done_rx.recv_timeout(timeout) {
-        Ok(()) => {}
-        Err(RecvTimeoutError::Timeout) => {
+        Ok(FlushOutcome::Completed) => {}
+        Ok(FlushOutcome::TimedOut) | Err(RecvTimeoutError::Timeout) => {
             tracing::warn!(
                 ?timeout,
                 "panic entry may be lost: the sink did not flush in time"
@@ -503,8 +507,13 @@ impl Wake for ThreadWaker {
     }
 }
 
+enum FlushOutcome {
+    Completed,
+    TimedOut,
+}
+
 // Polls `future` until it finishes or `deadline` passes. `None` means no deadline.
-fn block_on(future: impl Future<Output = ()>, deadline: Option<Instant>) {
+fn block_on(future: impl Future<Output = ()>, deadline: Option<Instant>) -> FlushOutcome {
     let mut future = pin!(future);
     let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
     let mut cx = Context::from_waker(&waker);
@@ -514,17 +523,31 @@ fn block_on(future: impl Future<Output = ()>, deadline: Option<Instant>) {
             Some(deadline) => {
                 let now = Instant::now();
                 if now >= deadline {
-                    return;
+                    return FlushOutcome::TimedOut;
                 }
                 std::thread::park_timeout(deadline - now);
             }
         }
     }
+    FlushOutcome::Completed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_on_reports_whether_the_future_finished_in_time() {
+        let soon = Instant::now().checked_add(Duration::from_millis(10));
+        assert!(matches!(
+            block_on(std::future::ready(()), soon),
+            FlushOutcome::Completed
+        ));
+        assert!(matches!(
+            block_on(std::future::pending(), soon),
+            FlushOutcome::TimedOut
+        ));
+    }
 
     #[test]
     fn zero_flush_timeout_is_rejected_only_with_panic_abort() {
