@@ -145,7 +145,9 @@ The fields in v1 are `PanicCount` (always 1), `Location` (file, line, column),
 `Thread` (the thread name, if it has one) and `Message` (the panic message,
 cut to a maximum length). Only the panic message is recorded. There is no
 backtrace in v1. A panic whose payload is not a string, such as one from
-`std::panic::panic_any`, has no `Message` field.
+`std::panic::panic_any`, has no `Message` field. These names are PascalCase,
+and a parent struct's `rename_all` does not change them. "Adding your own
+fields" covers field names in more detail.
 
 An entry written as EMF looks like this:
 
@@ -206,6 +208,15 @@ struct MyPanicMetrics {
     panic: PanicMetrics,
 }
 ```
+
+Names passed to `static_field` and `dimension` are written exactly as given.
+metrique's `rename_all` and `prefix` only rename fields that the `#[metrics]`
+macro sees at compile time, and these names are chosen at run time. So write
+them in the case you want in the output, and include any prefix in the name
+itself. A `prefix` in `#[metrics(flatten, prefix = "...")]` is added to the
+built-in field names, but not to the dimension and static fields. `build`
+compares names exactly as written, so `location` does not clash with
+`Location`.
 
 ## Flush timeouts
 
@@ -311,16 +322,20 @@ impl PanicRecorderBuilder {
     pub fn message_capture(self, message: PanicMessage) -> Self;
 
     /// The entry's EMF dimension. Default `("Event", "Panic")`.
-    /// Other formats write it as a string field.
+    /// Other formats write it as a string field. The name is written exactly
+    /// as given; `rename_all` and `prefix` do not change it.
     pub fn dimension(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
     /// A property written on every entry, with a fixed value that is chosen
     /// when the recorder is built. Use it for values such as the deployment stage.
+    /// The name is written exactly as given; `rename_all` and `prefix` do not
+    /// change it.
     pub fn static_field(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
     /// Finish building. Fails if a dimension or static field name is empty or
     /// used twice (including the built-in field names), or if the flush
     /// timeout is zero and the program is built with `panic = "abort"`.
+    /// Names are compared exactly as written.
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError>;
 }
 
@@ -353,7 +368,8 @@ impl PanicMessage {
 ///
 /// Fields: `PanicCount` (always 1), `Location` (file, line and column),
 /// `Thread` (the thread name, if it has one) and `Message` (the panic message).
-/// The recorder's dimension and fixed fields are added to every entry.
+/// The recorder's dimension and fixed fields are added to every entry. Their
+/// names are written exactly as given and are not prefixed.
 #[metrics(rename_all = "PascalCase")]
 pub struct PanicMetrics { /* the dimension and static fields are carried as entry configuration */ }
 impl PanicMetrics {

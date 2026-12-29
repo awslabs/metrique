@@ -50,6 +50,22 @@
 //! `Message` are properties. In EMF the entry has one dimension, `Event=Panic`
 //! by default; see [`PanicRecorderBuilder::dimension`].
 //!
+//! # Field names
+//!
+//! The built-in fields are named in PascalCase: `PanicCount`, `Location`,
+//! `Thread` and `Message`. A parent struct's `rename_all` does not change
+//! them. If you flatten [`PanicMetrics`] with
+//! `#[metrics(flatten, prefix = "...")]`, the prefix is added to them.
+//!
+//! The names you pass to [`PanicRecorderBuilder::dimension`] and
+//! [`PanicRecorderBuilder::static_field`] are written exactly as given.
+//! `rename_all` and `prefix` only rename fields that the `#[metrics]` macro
+//! sees at compile time, and these names are chosen at run time. So write them
+//! in the case you want in the output, and include any prefix in the name
+//! itself. For example, `.static_field("stage", "prod")` writes `stage` next
+//! to `PanicCount`, and flattening with a prefix adds it to `PanicCount` but
+//! not to `Event`.
+//!
 //! # Not covered
 //!
 //! Anything that ends the process without running the panic hook, such as a
@@ -230,6 +246,9 @@ impl PanicRecorderBuilder {
     /// becomes `[["Service", "Event"]]`. JSON and `LocalFormat` ignore the
     /// dimension and write a plain property. `metrique-otel` makes it an
     /// attribute, as it does for every string field.
+    ///
+    /// `name` is written exactly as given. `rename_all` and `prefix` do not
+    /// change it; see [Field names](self#field-names).
     pub fn dimension(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.dimension = (name.into(), value.into());
         self
@@ -237,6 +256,9 @@ impl PanicRecorderBuilder {
 
     /// A property with a fixed value, written on every entry, such as the
     /// deployment stage. Can be called more than once.
+    ///
+    /// `name` is written exactly as given. `rename_all` and `prefix` do not
+    /// change it; see [Field names](self#field-names).
     pub fn static_field(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.static_fields.push((name.into(), value.into()));
         self
@@ -246,7 +268,8 @@ impl PanicRecorderBuilder {
     ///
     /// Fails if a dimension or static field name is empty or used twice
     /// (including the built-in field names), or if the flush timeout is zero
-    /// and the program is built with `panic = "abort"`.
+    /// and the program is built with `panic = "abort"`. Names are compared
+    /// exactly as written, so `location` does not clash with `Location`.
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError> {
         check_flush_timeout(self.flush_timeout, cfg!(panic = "abort"))?;
         let (dimension_name, dimension_value) = self.dimension;
@@ -360,6 +383,11 @@ impl PanicMessage {
 /// bypasses [`PanicRecorder::record`]: you write your own panic hook, append
 /// the entry, and do your own flush and timeout. The parent must not set
 /// `emf::dimension_sets`, because this entry already sets its dimension.
+///
+/// A `prefix` in `#[metrics(flatten, prefix = "...")]` is added to the
+/// built-in field names, but not to the recorder's dimension and static
+/// fields. The parent's `rename_all` changes neither. See
+/// [Field names](self#field-names).
 ///
 /// For fixed fields only, use [`PanicRecorderBuilder::static_field`] with
 /// [`PanicRecorder::install`] instead. That needs no custom hook.
