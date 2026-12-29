@@ -10,13 +10,14 @@
 //!
 //! ```
 //! use metrique::ServiceMetrics;
-//! use metrique::writer::{AttachGlobalEntrySink, BoxEntrySink};
+//! use metrique::writer::AttachGlobalEntrySink;
 //! use metrique_util::panic_metrics::PanicRecorder;
 //!
 //! // Writes to the global `ServiceMetrics` sink, looked up at panic time.
 //! // Entries are dropped while nothing is attached to `ServiceMetrics`.
-//! let sink = BoxEntrySink::lazy(ServiceMetrics::try_sink);
-//! PanicRecorder::builder(sink).build().install_global_panic_hook();
+//! PanicRecorder::lazy_builder(ServiceMetrics::try_sink)
+//!     .build()
+//!     .install_global_panic_hook();
 //! ```
 //!
 //! # Using your own panic hook
@@ -28,11 +29,12 @@
 //!
 //! ```
 //! use metrique::ServiceMetrics;
-//! use metrique::writer::{AttachGlobalEntrySink, BoxEntrySink};
+//! use metrique::writer::AttachGlobalEntrySink;
 //! use metrique_util::panic_metrics::PanicRecorder;
 //!
-//! let sink = BoxEntrySink::lazy(ServiceMetrics::try_sink);
-//! PanicRecorder::builder(sink).build().install_global_panic_hook();
+//! PanicRecorder::lazy_builder(ServiceMetrics::try_sink)
+//!     .build()
+//!     .install_global_panic_hook();
 //!
 //! let recorder_hook = std::panic::take_hook();
 //! std::panic::set_hook(Box::new(move |info| {
@@ -151,9 +153,8 @@ impl PanicRecorder {
     /// Start building a recorder that writes to `sink`. Use the sink your
     /// other metrics go to.
     ///
-    /// For a global sink such as `ServiceMetrics`, pass
-    /// `BoxEntrySink::lazy(ServiceMetrics::try_sink)` to look it up at panic
-    /// time.
+    /// For a global sink such as `ServiceMetrics`, use
+    /// [`lazy_builder`](Self::lazy_builder) instead.
     ///
     /// ```
     /// use metrique_util::panic_metrics::PanicRecorder;
@@ -168,6 +169,22 @@ impl PanicRecorder {
     /// ```
     pub fn builder(sink: BoxEntrySink) -> PanicRecorderBuilder {
         PanicRecorderBuilder::new(sink)
+    }
+
+    /// Start building a recorder for a global sink such as `ServiceMetrics`.
+    ///
+    /// Pass the global's `try_sink`, as in
+    /// `PanicRecorder::lazy_builder(ServiceMetrics::try_sink)`. The recorder
+    /// looks the sink up each time it writes or flushes an entry, so it can be
+    /// built before the global is attached. While nothing is attached, entries
+    /// are dropped.
+    ///
+    /// This is [`builder`](Self::builder) with the sink wrapped in
+    /// [`BoxEntrySink::lazy`].
+    pub fn lazy_builder(
+        try_sink: impl Fn() -> Option<BoxEntrySink> + Send + Sync + 'static,
+    ) -> PanicRecorderBuilder {
+        Self::builder(BoxEntrySink::lazy(try_sink))
     }
 
     /// Record one panic: build an entry from `info`, append it to the sink,

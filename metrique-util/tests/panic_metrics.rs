@@ -396,7 +396,7 @@ global_entry_sink! { PanicTestGlobal }
 #[test]
 fn global_sink_is_looked_up_when_the_panic_happens() {
     let _guard = hook_lock();
-    PanicRecorder::builder(BoxEntrySink::lazy(PanicTestGlobal::try_sink))
+    PanicRecorder::lazy_builder(PanicTestGlobal::try_sink)
         .build()
         .install_global_panic_hook();
 
