@@ -35,8 +35,9 @@ This RFC introduces these new items.
 - `PanicRecorderBuilder`: builds a `PanicRecorder` for a given sink. It sets
   the flush time limit, whether to keep the panic message, the case style of
   the field names, and the fixed fields of the entry.
-- `PanicRecorderError`: the error `PanicRecorderBuilder::build` returns when a
-  field name is empty or used twice.
+- `PanicRecorderError`: the error `static_field` and `dimension` return when a
+  field name is empty, already used, or a built-in field name, and that `build`
+  returns when the flush timeout is zero with `panic = "abort"`.
 - `PanicMetrics`: a metrics struct for one panic. This is what ends up in the
   sink.
 - `PanicMessage`: an enum that sets whether the panic message is recorded, and
@@ -182,12 +183,14 @@ There are two ways to add fields to the panic entry.
 
 For fields that are the same on every panic, such as the deployment stage, use
 `static_field` on the builder. The field is written on every entry as a
-property. `build` returns an error if a static field or the dimension has an
-empty name, or a name already used by another field.
+property. `static_field` and `dimension` check the name when they are called,
+and return an error if it is empty, already used by another field, or a
+built-in field name. So only code that adds fields handles that error, and
+`build` does not check names.
 
 ```rust
 PanicRecorder::builder(my_sink.boxed())
-    .static_field("Stage", "prod")
+    .static_field("Stage", "prod")?
     .build()?
     .install();
 ```
@@ -226,9 +229,10 @@ Names passed to `static_field` and `dimension` are written exactly as given.
 The name style, `rename_all` and `prefix` only rename fields that the
 `#[metrics]` macro sees at compile time, and these names are chosen at run
 time. So write them in the case you want in the output, and include any prefix
-in the name itself. `build` checks them against the built-in names in the
-recorder's name style. Names are compared exactly as written, so with the
-default style `location` does not clash with `Location`.
+in the name itself. `static_field` and `dimension` reject a name that matches
+a built-in field name in any case style, ignoring case, `_` and `-`, so the
+two cannot clash however the entry is renamed. The check does not depend on
+the order of the builder calls or on the name style.
 
 ## Flush timeouts
 
@@ -341,30 +345,40 @@ impl PanicRecorderBuilder {
     /// The entry's EMF dimension. Default `("Event", "Panic")`.
     /// Other formats write it as a string field. The name is written exactly
     /// as given; the name style, `rename_all` and `prefix` do not change it.
-    pub fn dimension(self, name: impl Into<String>, value: impl Into<String>) -> Self;
+    /// Fails if the name is empty, already a static field, or a built-in field
+    /// name in any case style. Calling it again replaces the dimension.
+    pub fn dimension(
+        self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<Self, PanicRecorderError>;
 
     /// A property written on every entry, with a fixed value that is chosen
     /// when the recorder is built. Use it for values such as the deployment stage.
     /// The name is written exactly as given; the name style, `rename_all` and
-    /// `prefix` do not change it.
-    pub fn static_field(self, name: impl Into<String>, value: impl Into<String>) -> Self;
+    /// `prefix` do not change it. Fails if the name is empty, already used by
+    /// the dimension or another static field, or a built-in field name in any
+    /// case style.
+    pub fn static_field(
+        self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<Self, PanicRecorderError>;
 
-    /// Finish building. Fails if a dimension or static field name is empty or
-    /// used twice (including the built-in field names), or if the flush
-    /// timeout is zero and the program is built with `panic = "abort"`.
-    /// Names are compared exactly as written, against the built-in names in
-    /// the recorder's name style.
+    /// Finish building. Fails if the flush timeout is zero and the program is
+    /// built with `panic = "abort"`. Field names are checked when they are set.
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError>;
 }
 
-/// Why a `PanicRecorder` could not be built.
+/// Why a `PanicRecorderBuilder` setting was rejected.
 #[non_exhaustive]
 pub enum PanicRecorderError {
-    /// A dimension or static field name is empty or already in use.
+    /// A dimension or static field name is empty, already in use, or a
+    /// built-in field name. Returned by `static_field` and `dimension`.
     #[non_exhaustive]
     InvalidFieldName { name: String },
     /// The flush timeout is zero and the program is built with
-    /// `panic = "abort"`, so no panic would be recorded.
+    /// `panic = "abort"`, so no panic would be recorded. Returned by `build`.
     ZeroFlushTimeoutWithAbort,
 }
 

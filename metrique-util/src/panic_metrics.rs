@@ -69,7 +69,10 @@
 //! time. So write them in the case you want in the output, and include any
 //! prefix in the name itself. For example, `.static_field("stage", "prod")`
 //! writes `stage` next to `PanicCount`, and flattening with a prefix adds it
-//! to `PanicCount` but not to `Event`.
+//! to `PanicCount` but not to `Event`. So that the two never clash,
+//! [`static_field`](PanicRecorderBuilder::static_field) and
+//! [`dimension`](PanicRecorderBuilder::dimension) reject a name that matches a
+//! built-in field name in any case style.
 //!
 //! # Not covered
 //!
@@ -100,14 +103,22 @@ const DEFAULT_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_MAX_MESSAGE_CHARS: usize = 512;
 const DEFAULT_NAME_STYLE: MetricNameStyle = MetricNameStyle::PascalCase;
 
-// The built-in field names as `record` writes them in `style`. Unknown styles
-// fall back to the Rust names, as `DynamicInflectionEntry` does.
-fn built_in_fields(style: MetricNameStyle) -> [&'static str; 4] {
-    match style {
-        MetricNameStyle::PascalCase => ["PanicCount", "Location", "Thread", "Message"],
-        MetricNameStyle::KebabCase => ["panic-count", "location", "thread", "message"],
-        _ => ["panic_count", "location", "thread", "message"],
-    }
+// The built-in field names without case, `_` or `-`, so a dimension or static
+// field cannot match one in any case style.
+const BUILT_IN_NAMES: [&str; 4] = ["paniccount", "location", "thread", "message"];
+
+fn is_built_in_name(name: &str) -> bool {
+    let folded: String = name
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    BUILT_IN_NAMES.contains(&folded.as_str())
+}
+
+// True if `name` is empty, a built-in name in any case style, or in `in_use`.
+fn is_invalid_field_name<'a>(name: &str, mut in_use: impl Iterator<Item = &'a str>) -> bool {
+    name.is_empty() || is_built_in_name(name) || in_use.any(|n| n == name)
 }
 
 thread_local! {
@@ -150,10 +161,10 @@ impl PanicRecorder {
     /// # let my_sink = BoxEntrySink::new(VecEntrySink::<BoxEntry>::new());
     ///
     /// let recorder = PanicRecorder::builder(my_sink)
-    ///     .static_field("Stage", "prod")
-    ///     .build()
-    ///     .unwrap();
+    ///     .static_field("Stage", "prod")?
+    ///     .build()?;
     /// recorder.install();
+    /// # Ok::<(), metrique_util::panic_metrics::PanicRecorderError>(())
     /// ```
     pub fn builder(sink: BoxEntrySink) -> PanicRecorderBuilder {
         PanicRecorderBuilder::new(sink)
@@ -291,9 +302,23 @@ impl PanicRecorderBuilder {
     /// `name` is written exactly as given. The [name style](Self::name_style),
     /// `rename_all` and `prefix` do not change it; see
     /// [Field names](self#field-names).
-    pub fn dimension(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.dimension = (name.into(), value.into());
-        self
+    ///
+    /// Fails if `name` is empty, is already a static field, or matches a
+    /// built-in field name in any case style (case, `_` and `-` are ignored),
+    /// such as `PanicCount`, `panic_count` or `LOCATION`. Calling `dimension`
+    /// again replaces the dimension.
+    pub fn dimension(
+        mut self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<Self, PanicRecorderError> {
+        let name = name.into();
+        let in_use = self.static_fields.iter().map(|(n, _)| n.as_str());
+        if is_invalid_field_name(&name, in_use) {
+            return Err(PanicRecorderError::InvalidFieldName { name });
+        }
+        self.dimension = (name, value.into());
+        Ok(self)
     }
 
     /// A property with a fixed value, written on every entry, such as the
@@ -302,30 +327,35 @@ impl PanicRecorderBuilder {
     /// `name` is written exactly as given. The [name style](Self::name_style),
     /// `rename_all` and `prefix` do not change it; see
     /// [Field names](self#field-names).
-    pub fn static_field(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.static_fields.push((name.into(), value.into()));
-        self
+    ///
+    /// Fails if `name` is empty, is already used by the dimension or another
+    /// static field, or matches a built-in field name in any case style (case,
+    /// `_` and `-` are ignored), such as `PanicCount`, `panic_count` or
+    /// `LOCATION`. To reuse the default dimension name, `Event`, set the
+    /// [dimension](Self::dimension) first.
+    pub fn static_field(
+        mut self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<Self, PanicRecorderError> {
+        let name = name.into();
+        let in_use = std::iter::once(self.dimension.0.as_str())
+            .chain(self.static_fields.iter().map(|(n, _)| n.as_str()));
+        if is_invalid_field_name(&name, in_use) {
+            return Err(PanicRecorderError::InvalidFieldName { name });
+        }
+        self.static_fields.push((name, value.into()));
+        Ok(self)
     }
 
     /// Finish building.
     ///
-    /// Fails if a dimension or static field name is empty or used twice
-    /// (including the built-in field names in the recorder's
-    /// [name style](Self::name_style)), or if the flush timeout is zero and the
-    /// program is built with `panic = "abort"`. Names are compared exactly as
-    /// written, so with the default name style `location` does not clash with
-    /// `Location`.
+    /// Fails if the flush timeout is zero and the program is built with
+    /// `panic = "abort"`. Field names are checked when they are set, by
+    /// [`static_field`](Self::static_field) and [`dimension`](Self::dimension).
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError> {
         check_flush_timeout(self.flush_timeout, cfg!(panic = "abort"))?;
         let (dimension_name, dimension_value) = self.dimension;
-        let mut seen: Vec<&str> = built_in_fields(self.name_style).to_vec();
-        for name in std::iter::once(&dimension_name).chain(self.static_fields.iter().map(|f| &f.0))
-        {
-            if name.is_empty() || seen.contains(&name.as_str()) {
-                return Err(PanicRecorderError::InvalidFieldName { name: name.clone() });
-            }
-            seen.push(name);
-        }
         let dimensions = EntryDimensions::new(Cow::Owned(vec![Cow::Owned(vec![Cow::Owned(
             dimension_name.clone(),
         )])]));
@@ -345,11 +375,13 @@ impl PanicRecorderBuilder {
     }
 }
 
-/// Why [`PanicRecorderBuilder::build`] failed.
+/// Why a [`PanicRecorderBuilder`] setting was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PanicRecorderError {
-    /// A dimension or static field name is empty or already in use.
+    /// A dimension or static field name is empty, already in use, or a
+    /// built-in field name. Returned by [`PanicRecorderBuilder::static_field`]
+    /// and [`PanicRecorderBuilder::dimension`].
     #[non_exhaustive]
     InvalidFieldName {
         /// The rejected name.
@@ -357,7 +389,8 @@ pub enum PanicRecorderError {
     },
     /// The flush timeout is zero and the program is built with
     /// `panic = "abort"`. The process would abort before the entry is
-    /// written, so no panic would be recorded.
+    /// written, so no panic would be recorded. Returned by
+    /// [`PanicRecorderBuilder::build`].
     ZeroFlushTimeoutWithAbort,
 }
 
@@ -365,7 +398,10 @@ impl fmt::Display for PanicRecorderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidFieldName { name } => {
-                write!(f, "field name {name:?} is empty or already in use")
+                write!(
+                    f,
+                    "field name {name:?} is empty, already in use, or a built-in field name"
+                )
             }
             Self::ZeroFlushTimeoutWithAbort => write!(
                 f,
@@ -437,10 +473,10 @@ impl PanicMessage {
 /// The parent's `rename_all`, and a `prefix` in
 /// `#[metrics(flatten, prefix = "...")]`, apply to the built-in field names but
 /// not to the recorder's dimension and static fields. The recorder's name
-/// style does not apply here. [`build`](PanicRecorderBuilder::build) checks
-/// the dimension and static field names against the built-in names in the
-/// recorder's name style, so if the parent uses another style, choose names
-/// that do not match a built-in name in that style.
+/// style does not apply here. [`static_field`](PanicRecorderBuilder::static_field)
+/// and [`dimension`](PanicRecorderBuilder::dimension) reject the built-in names
+/// in every case style, so they cannot clash with the built-in fields whatever
+/// style the parent uses.
 ///
 /// For fixed fields only, use [`PanicRecorderBuilder::static_field`] with
 /// [`PanicRecorder::install`] instead. That needs no custom hook.

@@ -275,8 +275,11 @@ fn emf_with_custom_dimension_and_static_fields() {
     let out = EmfSink::default();
     let custom = PanicRecorder::builder(BoxEntrySink::new(out.clone()))
         .dimension("Component", "Worker")
+        .unwrap()
         .static_field("Stage", "prod")
+        .unwrap()
         .static_field("Region", "us-east-1")
+        .unwrap()
         .build()
         .unwrap();
     record_panic(custom, || panic!("boom"));
@@ -296,6 +299,7 @@ fn name_style_sets_the_built_in_names() {
         let styled = PanicRecorder::builder(t.sink.clone())
             .name_style(style)
             .static_field("stage", "prod")
+            .unwrap()
             .build()
             .unwrap();
         let e = recorded(&t, styled, || panic!("boom"));
@@ -335,6 +339,7 @@ fn flattened_names_follow_the_parent_entry() {
     let kebab = PanicRecorder::builder(t.sink.clone())
         .name_style(MetricNameStyle::KebabCase)
         .static_field("Stage", "prod")
+        .unwrap()
         .build()
         .unwrap();
     let panic = capture(kebab, || panic!("boom"));
@@ -346,36 +351,34 @@ fn flattened_names_follow_the_parent_entry() {
 }
 
 #[test]
-fn build_rejects_empty_or_repeated_field_names() {
+fn setters_reject_empty_repeated_or_built_in_names() {
     let t = test_entry_sink();
     let b = || PanicRecorder::builder(t.sink.clone());
     let cases = [
         (b().dimension("", "x"), ""),
+        (b().static_field("", "x"), ""),
         (b().static_field("Message", "x"), "Message"),
         (b().static_field("PanicCount", "x"), "PanicCount"),
+        (b().static_field("panic_count", "x"), "panic_count"),
+        (b().dimension("panic-count", "x"), "panic-count"),
+        (b().static_field("LOCATION", "x"), "LOCATION"),
+        (b().static_field("location", "x"), "location"),
         (b().static_field("Event", "x"), "Event"),
         (
-            b().static_field("Stage", "a").static_field("Stage", "b"),
+            b().static_field("Stage", "a")
+                .unwrap()
+                .static_field("Stage", "b"),
             "Stage",
         ),
         (
-            b().name_style(MetricNameStyle::SnakeCase)
-                .static_field("panic_count", "x"),
-            "panic_count",
-        ),
-        (
-            b().name_style(MetricNameStyle::KebabCase)
-                .dimension("panic-count", "x"),
-            "panic-count",
-        ),
-        (
-            b().name_style(MetricNameStyle::Identity)
-                .static_field("message", "x"),
-            "message",
+            b().static_field("Stage", "a")
+                .unwrap()
+                .dimension("Stage", "b"),
+            "Stage",
         ),
     ];
-    for (builder, name) in cases {
-        match builder.build() {
+    for (result, name) in cases {
+        match result {
             Err(PanicRecorderError::InvalidFieldName { name: got, .. }) => assert_eq!(got, name),
             other => panic!("{name}: {other:?}"),
         }
@@ -383,16 +386,17 @@ fn build_rejects_empty_or_repeated_field_names() {
 }
 
 #[test]
-fn build_checks_built_in_names_in_the_name_style() {
+fn a_replaced_dimension_frees_its_name() {
     let t = test_entry_sink();
-    let b = || PanicRecorder::builder(t.sink.clone());
-    assert!(b().static_field("location", "x").build().is_ok());
-    assert!(
-        b().name_style(MetricNameStyle::SnakeCase)
-            .static_field("Location", "x")
-            .build()
-            .is_ok()
-    );
+    let builder = PanicRecorder::builder(t.sink.clone())
+        .dimension("Component", "Worker")
+        .unwrap()
+        .static_field("Event", "x")
+        .unwrap()
+        .dimension("Kind", "Panic")
+        .unwrap()
+        .static_field("Component", "y");
+    assert!(builder.is_ok());
 }
 
 global_entry_sink! { PanicTestGlobal }
