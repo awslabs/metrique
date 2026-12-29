@@ -19,6 +19,8 @@
 //! PanicRecorder::builder(sink).build().unwrap().install();
 //! ```
 //!
+//! # Using your own panic hook
+//!
 //! If your application needs its own panic hook, set it after `install` and
 //! wrap the hook that [`std::panic::take_hook`] returns. That hook records the
 //! panic, then calls the hook that was set before `install`. Your wrapper
@@ -164,7 +166,7 @@ impl PanicRecorder {
     ///
     /// Call once, early in `main`. Each call adds a hook, so two calls record
     /// each panic twice. To add your own hook, wrap this one afterwards; see
-    /// the [module docs](self).
+    /// the [module docs](self#using-your-own-panic-hook).
     pub fn install(self) {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
