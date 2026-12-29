@@ -355,10 +355,12 @@ impl PanicRecorderBuilder {
     /// [`flush_timeout`](Self::flush_timeout),
     /// [`static_field`](Self::static_field) and [`dimension`](Self::dimension).
     pub fn build(self) -> PanicRecorder {
-        let (dimension_name, dimension_value) = self.dimension;
         let dimensions = EntryDimensions::new(Cow::Owned(vec![Cow::Owned(vec![Cow::Owned(
-            dimension_name.clone(),
+            self.dimension.0.clone(),
         )])]));
+        let static_fields = std::iter::once(self.dimension)
+            .chain(self.static_fields)
+            .collect();
         PanicRecorder {
             sink: self.sink,
             flush_timeout: self.flush_timeout,
@@ -366,9 +368,7 @@ impl PanicRecorderBuilder {
             name_style: self.name_style,
             fields: Arc::new(RecorderFields {
                 dimensions,
-                dimension_name,
-                dimension_value,
-                static_fields: self.static_fields,
+                static_fields,
             }),
             id: NEXT_RECORDER_ID.fetch_add(1, Ordering::Relaxed),
         }
@@ -538,8 +538,7 @@ impl PanicMetrics {
 #[derive(Debug)]
 struct RecorderFields {
     dimensions: EntryDimensions,
-    dimension_name: String,
-    dimension_value: String,
+    // The dimension first, then the fields from `static_field`.
     static_fields: Vec<(String, String)>,
 }
 
@@ -550,10 +549,6 @@ struct SharedRecorderFields(Arc<RecorderFields>);
 impl Entry for SharedRecorderFields {
     fn write<'a>(&'a self, writer: &mut impl EntryWriter<'a>) {
         writer.config(&self.0.dimensions);
-        writer.value(
-            self.0.dimension_name.as_str(),
-            self.0.dimension_value.as_str(),
-        );
         for (name, value) in &self.0.static_fields {
             writer.value(name.as_str(), value.as_str());
         }
