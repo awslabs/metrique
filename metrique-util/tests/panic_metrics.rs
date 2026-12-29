@@ -169,7 +169,7 @@ fn install_records_the_panic_and_calls_the_previous_hook() {
         PREVIOUS.fetch_add(1, Ordering::SeqCst);
     }));
     let t = test_entry_sink();
-    recorder(&t).install();
+    recorder(&t).install_global_panic_hook();
 
     let _ = std::thread::Builder::new()
         .name("worker-7".into())
@@ -195,7 +195,7 @@ fn app_hook_wraps_the_installed_recorder() {
         ORDER.lock().unwrap().push("previous");
     }));
     let t = test_entry_sink();
-    recorder(&t).install();
+    recorder(&t).install_global_panic_hook();
 
     let recorder_hook = take_hook();
     set_hook(Box::new(move |info| {
@@ -398,7 +398,7 @@ fn global_sink_is_looked_up_when_the_panic_happens() {
     let _guard = hook_lock();
     PanicRecorder::builder(BoxEntrySink::lazy(PanicTestGlobal::try_sink))
         .build()
-        .install();
+        .install_global_panic_hook();
 
     let _ = catch_unwind(|| panic!("before attach"));
 
@@ -465,7 +465,7 @@ fn a_panicking_flush_is_not_recorded_again() {
     let appends = Arc::new(AtomicUsize::new(0));
     PanicRecorder::builder(BoxEntrySink::new(PanickingFlushSink(appends.clone())))
         .build()
-        .install();
+        .install_global_panic_hook();
 
     let start = Instant::now();
     let _ = catch_unwind(|| panic!("boom"));
@@ -485,7 +485,7 @@ fn a_stuck_flush_waits_at_most_the_timeout_and_the_flush_thread_stops() {
         .flush_timeout(Duration::from_millis(200))
         .unwrap()
         .build()
-        .install();
+        .install_global_panic_hook();
 
     let start = Instant::now();
     let _ = catch_unwind(|| panic!("boom"));
@@ -536,7 +536,7 @@ fn a_flush_that_misses_the_timeout_logs_a_warning() {
     let _guard = hook_lock();
     let logs = Logs::default();
     let t = test_entry_sink();
-    recorder(&t).install();
+    recorder(&t).install_global_panic_hook();
     logs.capture(|| {
         let _ = catch_unwind(|| panic!("flushed in time"));
     });
@@ -548,7 +548,7 @@ fn a_flush_that_misses_the_timeout_logs_a_warning() {
         .flush_timeout(Duration::from_millis(50))
         .unwrap()
         .build()
-        .install();
+        .install_global_panic_hook();
     logs.capture(|| {
         let _ = catch_unwind(|| panic!("stuck flush"));
     });
@@ -565,7 +565,7 @@ fn a_sink_lock_held_by_the_panicking_thread_does_not_deadlock() {
         .flush_timeout(Duration::from_millis(200))
         .unwrap()
         .build()
-        .install();
+        .install_global_panic_hook();
 
     let start = Instant::now();
     let held = appends.clone();
@@ -595,7 +595,7 @@ fn a_thread_has_at_most_one_flush_thread_at_a_time() {
             .flush_timeout(timeout)
             .unwrap()
             .build()
-            .install();
+            .install_global_panic_hook();
 
         // Holding the sink lock blocks the first helper thread in `append`,
         // past the timeout. Later panics on this thread must not start more.
@@ -644,7 +644,7 @@ fn a_timed_out_flush_frees_the_thread_for_the_next_panic() {
         .flush_timeout(Duration::from_millis(20))
         .unwrap()
         .build()
-        .install();
+        .install_global_panic_hook();
 
     // A panic right after a timed-out flush is skipped until that flush thread exits.
     for round in 1..=5 {
@@ -690,7 +690,7 @@ fn a_flush_that_blocks_in_poll_still_allows_one_flush_thread_at_a_time() {
     .flush_timeout(Duration::from_millis(50))
     .unwrap()
     .build()
-    .install();
+    .install_global_panic_hook();
 
     let held = gate.lock().unwrap();
     for _ in 0..10 {
@@ -721,9 +721,9 @@ fn a_stuck_recorder_does_not_stop_another_recorder() {
         .flush_timeout(Duration::from_millis(50))
         .unwrap()
         .build()
-        .install();
+        .install_global_panic_hook();
     let t = test_entry_sink();
-    recorder(&t).install();
+    recorder(&t).install_global_panic_hook();
 
     let held = stuck_appends.lock().unwrap();
     for _ in 0..3 {
@@ -758,7 +758,7 @@ fn a_panicking_append_frees_the_thread_for_the_next_panic() {
         .flush_timeout(Duration::from_millis(200))
         .unwrap()
         .build()
-        .install();
+        .install_global_panic_hook();
 
     let _ = catch_unwind(|| panic!("first"));
     let _ = catch_unwind(|| panic!("second"));
@@ -798,7 +798,7 @@ fn a_panic_inside_flush_immediately_does_not_deadlock() {
         .flush_timeout(Duration::from_millis(200))
         .unwrap()
         .build()
-        .install();
+        .install_global_panic_hook();
 
     let start = Instant::now();
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -820,7 +820,7 @@ fn a_huge_flush_timeout_does_not_panic_in_the_hook() {
         .flush_timeout(Duration::MAX)
         .unwrap()
         .build()
-        .install();
+        .install_global_panic_hook();
 
     let _ = catch_unwind(|| panic!("boom"));
     drop(take_hook());

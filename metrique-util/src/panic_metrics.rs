@@ -6,7 +6,7 @@
 //! A [`PanicRecorder`] turns each panic into a [`PanicMetrics`] entry, appends
 //! it to a sink, and waits up to a time limit for the sink to flush.
 //!
-//! Call [`PanicRecorder::install`] once, early in `main`:
+//! Call [`PanicRecorder::install_global_panic_hook`] once, early in `main`:
 //!
 //! ```
 //! use metrique::ServiceMetrics;
@@ -16,14 +16,14 @@
 //! // Writes to the global `ServiceMetrics` sink, looked up at panic time.
 //! // Entries are dropped while nothing is attached to `ServiceMetrics`.
 //! let sink = BoxEntrySink::lazy(ServiceMetrics::try_sink);
-//! PanicRecorder::builder(sink).build().install();
+//! PanicRecorder::builder(sink).build().install_global_panic_hook();
 //! ```
 //!
 //! # Using your own panic hook
 //!
-//! If your application needs its own panic hook, set it after `install` and
+//! If your application needs its own panic hook, set it after `install_global_panic_hook` and
 //! wrap the hook that [`std::panic::take_hook`] returns. That hook records the
-//! panic, then calls the hook that was set before `install`. Your wrapper
+//! panic, then calls the hook that was set before `install_global_panic_hook`. Your wrapper
 //! decides whether its own work runs before or after it.
 //!
 //! ```
@@ -32,7 +32,7 @@
 //! use metrique_util::panic_metrics::PanicRecorder;
 //!
 //! let sink = BoxEntrySink::lazy(ServiceMetrics::try_sink);
-//! PanicRecorder::builder(sink).build().install();
+//! PanicRecorder::builder(sink).build().install_global_panic_hook();
 //!
 //! let recorder_hook = std::panic::take_hook();
 //! std::panic::set_hook(Box::new(move |info| {
@@ -42,7 +42,7 @@
 //! ```
 //!
 //! To record without calling any earlier hook, call [`PanicRecorder::record`]
-//! from a hook you own instead of `install`.
+//! from a hook you own instead of `install_global_panic_hook`.
 //!
 //! # Entry
 //!
@@ -55,7 +55,7 @@
 //!
 //! The built-in fields are `panic_count`, `location`, `thread` and `message`
 //! in Rust, and their names are written in a case style.
-//! [`PanicRecorder::record`] and [`PanicRecorder::install`] use the recorder's
+//! [`PanicRecorder::record`] and [`PanicRecorder::install_global_panic_hook`] use the recorder's
 //! [`name_style`](PanicRecorderBuilder::name_style), which is PascalCase by
 //! default: `PanicCount`, `Location`, `Thread` and `Message`. If you flatten
 //! [`PanicMetrics`] into your own struct, your entry's `rename_all` is used
@@ -136,7 +136,7 @@ static NEXT_RECORDER_ID: AtomicUsize = AtomicUsize::new(0);
 /// Records panics as metrics entries on a sink.
 ///
 /// Build one with [`PanicRecorder::builder`], then call
-/// [`install`](Self::install).
+/// [`install_global_panic_hook`](Self::install_global_panic_hook).
 #[derive(Debug)]
 pub struct PanicRecorder {
     sink: BoxEntrySink,
@@ -163,7 +163,7 @@ impl PanicRecorder {
     /// let recorder = PanicRecorder::builder(my_sink)
     ///     .static_field("Stage", "prod")?
     ///     .build();
-    /// recorder.install();
+    /// recorder.install_global_panic_hook();
     /// # Ok::<(), metrique_util::panic_metrics::PanicRecorderError>(())
     /// ```
     pub fn builder(sink: BoxEntrySink) -> PanicRecorderBuilder {
@@ -173,7 +173,7 @@ impl PanicRecorder {
     /// Record one panic: build an entry from `info`, append it to the sink,
     /// and wait up to the flush timeout for the sink to flush.
     ///
-    /// Prefer [`install`](Self::install). Call `record` from your own hook
+    /// Prefer [`install_global_panic_hook`](Self::install_global_panic_hook). Call `record` from your own hook
     /// only if you do not want any earlier hook called.
     ///
     /// A panic raised by the sink while it writes the entry is not recorded.
@@ -220,7 +220,7 @@ impl PanicRecorder {
     /// Call once, early in `main`. Each call adds a hook, so two calls record
     /// each panic twice. To add your own hook, wrap this one afterwards; see
     /// the [module docs](self#using-your-own-panic-hook).
-    pub fn install(self) {
+    pub fn install_global_panic_hook(self) {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             self.record(info);
@@ -280,7 +280,7 @@ impl PanicRecorderBuilder {
     }
 
     /// The case style of the built-in field names in the entries that
-    /// [`record`](PanicRecorder::record) and [`install`](PanicRecorder::install)
+    /// [`record`](PanicRecorder::record) and [`install_global_panic_hook`](PanicRecorder::install_global_panic_hook)
     /// write. Default [`MetricNameStyle::PascalCase`], which writes
     /// `PanicCount`. [`MetricNameStyle::SnakeCase`] writes `panic_count`.
     ///
@@ -479,7 +479,7 @@ impl PanicMessage {
 /// style the parent uses.
 ///
 /// For fixed fields only, use [`PanicRecorderBuilder::static_field`] with
-/// [`PanicRecorder::install`] instead. That needs no custom hook.
+/// [`PanicRecorder::install_global_panic_hook`] instead. That needs no custom hook.
 #[metrics]
 pub struct PanicMetrics {
     panic_count: u64,

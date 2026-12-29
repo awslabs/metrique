@@ -30,7 +30,7 @@ This RFC introduces these new items.
 
 - `PanicRecorder`: records panics as metrics. It holds the sink and the
   settings. It has two ways to run: `record`, which an application calls from
-  its own panic hook, and `install`, which sets a hook that does this and then
+  its own panic hook, and `install_global_panic_hook`, which sets a hook that does this and then
   calls the previous hook.
 - `PanicRecorderBuilder`: builds a `PanicRecorder` for a given sink. It sets
   the flush time limit, whether to keep the panic message, the case style of
@@ -46,7 +46,7 @@ This RFC introduces these new items.
 ## Using this feature
 
 Build a recorder with the sink your application already writes its other
-metrics to, then call `install`. The recorder sets a panic hook that records the
+metrics to, then call `install_global_panic_hook`. The recorder sets a panic hook that records the
 panic (via `record`) and then chains the hook that was set before it. There is
 no default sink, so the caller always names one.
 
@@ -55,7 +55,7 @@ use metrique_util::panic_metrics::PanicRecorder;
 
 PanicRecorder::builder(my_sink.boxed())
     .build()
-    .install();
+    .install_global_panic_hook();
 ```
 
 To write to a global sink such as `ServiceMetrics`, pass
@@ -71,16 +71,16 @@ use metrique_util::panic_metrics::PanicRecorder;
 
 PanicRecorder::builder(BoxEntrySink::lazy(ServiceMetrics::try_sink))
     .build()
-    .install();
+    .install_global_panic_hook();
 ```
 
-If your application needs its own panic hook, call `install` first, then set
+If your application needs its own panic hook, call `install_global_panic_hook` first, then set
 your hook and wrap the one `std::panic::take_hook` returns. That hook is the
-recorder's: it records the panic, then calls the hook set before `install`.
+recorder's: it records the panic, then calls the hook set before `install_global_panic_hook`.
 Your wrapper decides whether its own work runs before or after it.
 
 ```rust
-PanicRecorder::builder(my_sink.boxed()).build().install();
+PanicRecorder::builder(my_sink.boxed()).build().install_global_panic_hook();
 
 let recorder_hook = std::panic::take_hook();
 std::panic::set_hook(Box::new(move |info| {
@@ -90,7 +90,7 @@ std::panic::set_hook(Box::new(move |info| {
 ```
 
 An application that does not want any earlier hook called can call `record`
-from its own hook instead of `install`.
+from its own hook instead of `install_global_panic_hook`.
 
 ## How a panic becomes an entry
 
@@ -98,7 +98,7 @@ from its own hook instead of `install`.
 panic!()
    |
    v
-the panic hook (set by `install`, or your own)
+the panic hook (set by `install_global_panic_hook`, or your own)
    |-- recorder.record(info)
    |      |-- build a PanicMetrics entry from the hook info
    |      |-- on a helper thread: append the entry, then flush the sink
@@ -192,7 +192,7 @@ built-in field name. So only code that adds fields handles that error, and
 PanicRecorder::builder(my_sink.boxed())
     .static_field("Stage", "prod")?
     .build()
-    .install();
+    .install_global_panic_hook();
 ```
 
 For fields that depend on the application's own types, build the entry yourself.
@@ -202,7 +202,7 @@ fills in the fields from the panic. This path bypasses `record`, so you write
 your own panic hook, append the entry, and do your own flush and timeout. The
 parent struct must not set `emf::dimension_sets`, because the panic entry
 already sets its dimension. If you only need fixed fields, use `static_field`
-with `install` instead, which needs no custom hook.
+with `install_global_panic_hook` instead, which needs no custom hook.
 
 ```rust
 #[metrics(rename_all = "PascalCase")]
@@ -302,7 +302,7 @@ standard library.
 ```rust
 /// Records panics as metrics entries on a sink.
 ///
-/// Build one with `PanicRecorder::builder(sink)`, then call `install`.
+/// Build one with `PanicRecorder::builder(sink)`, then call `install_global_panic_hook`.
 pub struct PanicRecorder { /* private fields */ }
 
 impl PanicRecorder {
@@ -312,7 +312,7 @@ impl PanicRecorder {
     pub fn builder(sink: BoxEntrySink) -> PanicRecorderBuilder;
 
     /// Record one panic: build an entry from `info`, then append and flush it
-    /// on a helper thread, waiting up to the flush timeout. Prefer `install`.
+    /// on a helper thread, waiting up to the flush timeout. Prefer `install_global_panic_hook`.
     /// Call this from your own hook only if you do not want any earlier hook
     /// called.
     pub fn record(&self, info: &PanicHookInfo<'_>);
@@ -320,7 +320,7 @@ impl PanicRecorder {
     /// Set a panic hook that calls `record`, then the hook that was set before
     /// it. Call once, early in `main`. Each call adds a hook, so two calls
     /// record each panic twice. To add your own hook, wrap this one afterwards.
-    pub fn install(self);
+    pub fn install_global_panic_hook(self);
 }
 
 /// Settings for a `PanicRecorder`.
@@ -423,19 +423,19 @@ impl PanicMetrics {
 `#[non_exhaustive]` and built through constructors, so new settings can be added
 later without breaking callers.
 
-## Why there is both `record` and `install`
+## Why there is both `record` and `install_global_panic_hook`
 
-Most applications want one call, so `install` sets the hook and chains to the
+Most applications want one call, so `install_global_panic_hook` sets the hook and chains to the
 previous one. This avoids the easy mistakes: forgetting to call the previous
 hook, or calling it before the entry is written.
 
-Applications that need their own hook call `install` first and wrap the
+Applications that need their own hook call `install_global_panic_hook` first and wrap the
 recorder's hook, so they still choose the order of their own work. `record` is
-for an application that does not want any earlier hook called. `install` is
+for an application that does not want any earlier hook called. `install_global_panic_hook` is
 `record` plus `take_hook` and `set_hook`, so the two cannot differ in what they
 write.
 
-`install` takes `self` and returns nothing. The standard library cannot remove a
+`install_global_panic_hook` takes `self` and returns nothing. The standard library cannot remove a
 hook once another has been set after it, so v1 has no handle with enable and
 disable calls. An application that needs to stop reporting can use `record` from
 its own hook.
