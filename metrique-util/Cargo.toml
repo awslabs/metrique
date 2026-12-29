@@ -23,6 +23,8 @@ tokio-metrics-bridge = [
     "dep:tracing",
 ]
 sysinfo-bridge = ["state", "dep:metrique", "dep:tokio", "dep:sysinfo", "dep:tracing"]
+# Records panics as metrics entries. See docs/panic-metrics-rfc.md
+panic-metrics = ["dep:metrique", "dep:tracing"]
 # Enables BoxEntrySink::pending() for deferred sink attachment with bounded buffering
 pending-sink = ["dep:metrique-writer-core", "dep:crossbeam-queue"]
 # Runs pending_sink on shuttle-native primitives instead of std/crossbeam, so
@@ -49,6 +51,7 @@ shuttle = { workspace = true, optional = true }
 
 [dev-dependencies]
 assert2 = { workspace = true }
+insta = { workspace = true }
 aws-sdk-cloudwatchlogs = { version = "1", default-features = false, features = ["behavior-version-latest", "rt-tokio"] }
 aws-smithy-http-client = { version = "1", features = ["test-util"] }
 aws-smithy-runtime-api = { version = "1", features = ["client"] }
@@ -60,7 +63,7 @@ metrique-writer = { workspace = true, features = ["test-util"] }
 metrique-writer-core = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["full", "test-util"] }
 rstest = { workspace = true }
-metrique-util = { path = ".", features = ["metrics-pool", "state", "pending-sink", "sysinfo-bridge", "tokio-metrics-bridge"] }
+metrique-util = { path = ".", features = ["metrics-pool", "state", "pending-sink", "sysinfo-bridge", "tokio-metrics-bridge", "panic-metrics"] }
 tracing-subscriber = { workspace = true }
 
 [[example]]

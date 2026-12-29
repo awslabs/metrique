@@ -1,0 +1,5 @@
+---
+source: metrique-util/tests/panic_metrics.rs
+expression: redact_location(&out)
+---
+{"_aws":{"CloudWatchMetrics":[{"Namespace":"Ns","Dimensions":[["Event"]],"Metrics":[{"Name":"PanicCount"}]}],"Timestamp":0},"PanicCount":1,"Location":"[location]","Thread":"test","Message":"boom","Event":"Panic"}

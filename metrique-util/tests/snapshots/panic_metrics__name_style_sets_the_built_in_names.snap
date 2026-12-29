@@ -1,0 +1,32 @@
+---
+source: metrique-util/tests/panic_metrics.rs
+expression: out
+---
+== PascalCase
+Event: "Panic"
+Location: "[location]"
+Message: "boom"
+Thread: "test"
+stage: "prod"
+PanicCount: 1
+== SnakeCase
+Event: "Panic"
+location: "[location]"
+message: "boom"
+stage: "prod"
+thread: "test"
+panic_count: 1
+== KebabCase
+Event: "Panic"
+location: "[location]"
+message: "boom"
+stage: "prod"
+thread: "test"
+panic-count: 1
+== Identity
+Event: "Panic"
+location: "[location]"
+message: "boom"
+stage: "prod"
+thread: "test"
+panic_count: 1

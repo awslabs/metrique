@@ -28,12 +28,13 @@ pub use metrics_pool::MetricsPoolEntry;
 #[cfg(any(
     feature = "metrics-pool",
     feature = "tokio-metrics-bridge",
-    feature = "sysinfo-bridge"
+    feature = "sysinfo-bridge",
+    feature = "panic-metrics"
 ))]
 mod dynamic_inflection;
 
 /// Metric field naming style shared by the runtime-inflected integrations
-/// (`metrics-pool`, `tokio-metrics-bridge`, `sysinfo-bridge`).
+/// (`metrics-pool`, `tokio-metrics-bridge`, `sysinfo-bridge`, `panic-metrics`).
 ///
 /// These integrations choose the field-name inflection at runtime rather than
 /// at compile time, so they share this style enum.
@@ -42,7 +43,8 @@ mod dynamic_inflection;
 #[cfg(any(
     feature = "metrics-pool",
     feature = "tokio-metrics-bridge",
-    feature = "sysinfo-bridge"
+    feature = "sysinfo-bridge",
+    feature = "panic-metrics"
 ))]
 pub use metrique_core::DynamicNameStyle as MetricNameStyle;
 
@@ -63,6 +65,10 @@ mod sysinfo_reporter;
 pub use sysinfo_reporter::{
     AttachGlobalEntrySinkSysinfoExt, SysinfoMetrics, SysinfoMetricsConfig, SysinfoSnapshot,
 };
+
+#[cfg(feature = "panic-metrics")]
+#[cfg_attr(docsrs, doc(cfg(feature = "panic-metrics")))]
+pub mod panic_metrics;
 
 #[cfg(feature = "pending-sink")]
 #[cfg_attr(docsrs, doc(cfg(feature = "pending-sink")))]

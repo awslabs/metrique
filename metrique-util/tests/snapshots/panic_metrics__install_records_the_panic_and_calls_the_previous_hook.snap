@@ -1,0 +1,9 @@
+---
+source: metrique-util/tests/panic_metrics.rs
+expression: "entry_snapshot(&entries[0])"
+---
+Event: "Panic"
+Location: "[location]"
+Message: "boom"
+Thread: "worker-7"
+PanicCount: 1
