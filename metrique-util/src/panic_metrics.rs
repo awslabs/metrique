@@ -16,7 +16,7 @@
 //! // Writes to the global `ServiceMetrics` sink, looked up at panic time.
 //! // Entries are dropped while nothing is attached to `ServiceMetrics`.
 //! let sink = BoxEntrySink::lazy(ServiceMetrics::try_sink);
-//! PanicRecorder::builder(sink).build().unwrap().install();
+//! PanicRecorder::builder(sink).build().install();
 //! ```
 //!
 //! # Using your own panic hook
@@ -32,7 +32,7 @@
 //! use metrique_util::panic_metrics::PanicRecorder;
 //!
 //! let sink = BoxEntrySink::lazy(ServiceMetrics::try_sink);
-//! PanicRecorder::builder(sink).build().unwrap().install();
+//! PanicRecorder::builder(sink).build().install();
 //!
 //! let recorder_hook = std::panic::take_hook();
 //! std::panic::set_hook(Box::new(move |info| {
@@ -162,7 +162,7 @@ impl PanicRecorder {
     ///
     /// let recorder = PanicRecorder::builder(my_sink)
     ///     .static_field("Stage", "prod")?
-    ///     .build()?;
+    ///     .build();
     /// recorder.install();
     /// # Ok::<(), metrique_util::panic_metrics::PanicRecorderError>(())
     /// ```
@@ -264,11 +264,12 @@ impl PanicRecorderBuilder {
     ///
     /// `Duration::ZERO` appends the entry without flushing or waiting, so the
     /// entry is lost if the process exits first. With `panic = "abort"` the
-    /// process ends as soon as the hook returns, so [`build`](Self::build)
-    /// rejects a zero timeout.
-    pub fn flush_timeout(mut self, timeout: Duration) -> Self {
+    /// process ends as soon as the hook returns, so a zero timeout fails with
+    /// [`PanicRecorderError::ZeroFlushTimeoutWithAbort`] in that case.
+    pub fn flush_timeout(mut self, timeout: Duration) -> Result<Self, PanicRecorderError> {
+        check_flush_timeout(timeout, cfg!(panic = "abort"))?;
         self.flush_timeout = timeout;
-        self
+        Ok(self)
     }
 
     /// Whether to record the panic message, and how much of it.
@@ -350,16 +351,15 @@ impl PanicRecorderBuilder {
 
     /// Finish building.
     ///
-    /// Fails if the flush timeout is zero and the program is built with
-    /// `panic = "abort"`. Field names are checked when they are set, by
+    /// This cannot fail: each setting is checked when it is set, by
+    /// [`flush_timeout`](Self::flush_timeout),
     /// [`static_field`](Self::static_field) and [`dimension`](Self::dimension).
-    pub fn build(self) -> Result<PanicRecorder, PanicRecorderError> {
-        check_flush_timeout(self.flush_timeout, cfg!(panic = "abort"))?;
+    pub fn build(self) -> PanicRecorder {
         let (dimension_name, dimension_value) = self.dimension;
         let dimensions = EntryDimensions::new(Cow::Owned(vec![Cow::Owned(vec![Cow::Owned(
             dimension_name.clone(),
         )])]));
-        Ok(PanicRecorder {
+        PanicRecorder {
             sink: self.sink,
             flush_timeout: self.flush_timeout,
             message: self.message,
@@ -371,7 +371,7 @@ impl PanicRecorderBuilder {
                 static_fields: self.static_fields,
             }),
             id: NEXT_RECORDER_ID.fetch_add(1, Ordering::Relaxed),
-        })
+        }
     }
 }
 
@@ -390,7 +390,7 @@ pub enum PanicRecorderError {
     /// The flush timeout is zero and the program is built with
     /// `panic = "abort"`. The process would abort before the entry is
     /// written, so no panic would be recorded. Returned by
-    /// [`PanicRecorderBuilder::build`].
+    /// [`PanicRecorderBuilder::flush_timeout`].
     ZeroFlushTimeoutWithAbort,
 }
 
@@ -412,8 +412,8 @@ impl fmt::Display for PanicRecorderError {
     }
 }
 
-// Split out from `build` so both panic strategies can be tested; tests always
-// build with `panic = "unwind"`.
+// Split out from `flush_timeout` so both panic strategies can be tested; tests
+// always build with `panic = "unwind"`.
 fn check_flush_timeout(timeout: Duration, panic_abort: bool) -> Result<(), PanicRecorderError> {
     if panic_abort && timeout.is_zero() {
         return Err(PanicRecorderError::ZeroFlushTimeoutWithAbort);
@@ -509,7 +509,7 @@ impl PanicMetrics {
     ///     panic: PanicMetrics,
     /// }
     ///
-    /// let recorder = PanicRecorder::builder(sink.clone()).build().unwrap();
+    /// let recorder = PanicRecorder::builder(sink.clone()).build();
     /// std::panic::set_hook(Box::new(move |info| {
     ///     let panic = PanicMetrics::from_hook_info(info, &recorder);
     ///     MyPanicMetrics { request_kind: "Get", panic }.append_on_drop(sink.clone());

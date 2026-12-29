@@ -158,7 +158,7 @@ fn entry_snapshot(e: &TestEntry) -> String {
 }
 
 fn recorder(sink: &TestEntrySink) -> PanicRecorder {
-    PanicRecorder::builder(sink.sink.clone()).build().unwrap()
+    PanicRecorder::builder(sink.sink.clone()).build()
 }
 
 #[test]
@@ -232,8 +232,7 @@ fn message_is_cut_or_left_out() {
     let t = test_entry_sink();
     let cut = PanicRecorder::builder(t.sink.clone())
         .message_capture(PanicMessage::include_chars(4))
-        .build()
-        .unwrap();
+        .build();
     let e = recorded(&t, cut, || panic!("boom and more"));
     assert_eq!(e.values["Message"], "boom");
 
@@ -242,16 +241,14 @@ fn message_is_cut_or_left_out() {
 
     let omit = PanicRecorder::builder(t.sink.clone())
         .message_capture(PanicMessage::omit())
-        .build()
-        .unwrap();
+        .build();
     let e = recorded(&t, omit, || panic!("secret"));
     assert!(e.values.contains_key("Location"));
     assert!(!e.values.contains_key("Message"));
 
     let multibyte = PanicRecorder::builder(t.sink.clone())
         .message_capture(PanicMessage::include_chars(2))
-        .build()
-        .unwrap();
+        .build();
     let e = recorded(&t, multibyte, || panic!("héé"));
     assert_eq!(e.values["Message"], "hé");
 
@@ -263,9 +260,7 @@ fn message_is_cut_or_left_out() {
 #[test]
 fn emf_has_one_dimension() {
     let out = EmfSink::default();
-    let recorder = PanicRecorder::builder(BoxEntrySink::new(out.clone()))
-        .build()
-        .unwrap();
+    let recorder = PanicRecorder::builder(BoxEntrySink::new(out.clone())).build();
     record_panic(recorder, || panic!("boom"));
     insta::assert_snapshot!(redact_location(&out.text()));
 }
@@ -280,8 +275,7 @@ fn emf_with_custom_dimension_and_static_fields() {
         .unwrap()
         .static_field("Region", "us-east-1")
         .unwrap()
-        .build()
-        .unwrap();
+        .build();
     record_panic(custom, || panic!("boom"));
     insta::assert_snapshot!(redact_location(&out.text()));
 }
@@ -300,8 +294,7 @@ fn name_style_sets_the_built_in_names() {
             .name_style(style)
             .static_field("stage", "prod")
             .unwrap()
-            .build()
-            .unwrap();
+            .build();
         let e = recorded(&t, styled, || panic!("boom"));
         out += &format!("== {style:?}\n{}", entry_snapshot(&e));
     }
@@ -340,8 +333,7 @@ fn flattened_names_follow_the_parent_entry() {
         .name_style(MetricNameStyle::KebabCase)
         .static_field("Stage", "prod")
         .unwrap()
-        .build()
-        .unwrap();
+        .build();
     let panic = capture(kebab, || panic!("boom"));
     let out = emf(MyPanicMetrics {
         request_kind: "Get",
@@ -406,7 +398,6 @@ fn global_sink_is_looked_up_when_the_panic_happens() {
     let _guard = hook_lock();
     PanicRecorder::builder(BoxEntrySink::lazy(PanicTestGlobal::try_sink))
         .build()
-        .unwrap()
         .install();
 
     let _ = catch_unwind(|| panic!("before attach"));
@@ -474,7 +465,6 @@ fn a_panicking_flush_is_not_recorded_again() {
     let appends = Arc::new(AtomicUsize::new(0));
     PanicRecorder::builder(BoxEntrySink::new(PanickingFlushSink(appends.clone())))
         .build()
-        .unwrap()
         .install();
 
     let start = Instant::now();
@@ -493,8 +483,8 @@ fn a_stuck_flush_waits_at_most_the_timeout_and_the_flush_thread_stops() {
     let dropped = Arc::new(AtomicUsize::new(0));
     PanicRecorder::builder(BoxEntrySink::new(StuckSink(dropped.clone())))
         .flush_timeout(Duration::from_millis(200))
-        .build()
         .unwrap()
+        .build()
         .install();
 
     let start = Instant::now();
@@ -556,8 +546,8 @@ fn a_flush_that_misses_the_timeout_logs_a_warning() {
 
     PanicRecorder::builder(BoxEntrySink::new(StuckSink(Arc::default())))
         .flush_timeout(Duration::from_millis(50))
-        .build()
         .unwrap()
+        .build()
         .install();
     logs.capture(|| {
         let _ = catch_unwind(|| panic!("stuck flush"));
@@ -573,8 +563,8 @@ fn a_sink_lock_held_by_the_panicking_thread_does_not_deadlock() {
     let appends = Arc::new(Mutex::new(0));
     PanicRecorder::builder(BoxEntrySink::new(LockingSink(appends.clone())))
         .flush_timeout(Duration::from_millis(200))
-        .build()
         .unwrap()
+        .build()
         .install();
 
     let start = Instant::now();
@@ -603,8 +593,8 @@ fn a_thread_has_at_most_one_flush_thread_at_a_time() {
         let appends = Arc::new(Mutex::new(0));
         PanicRecorder::builder(BoxEntrySink::new(LockingSink(appends.clone())))
             .flush_timeout(timeout)
-            .build()
             .unwrap()
+            .build()
             .install();
 
         // Holding the sink lock blocks the first helper thread in `append`,
@@ -652,8 +642,8 @@ fn a_timed_out_flush_frees_the_thread_for_the_next_panic() {
     let appends = Arc::new(AtomicUsize::new(0));
     PanicRecorder::builder(BoxEntrySink::new(SlowFlushSink(appends.clone())))
         .flush_timeout(Duration::from_millis(20))
-        .build()
         .unwrap()
+        .build()
         .install();
 
     // A panic right after a timed-out flush is skipped until that flush thread exits.
@@ -698,8 +688,8 @@ fn a_flush_that_blocks_in_poll_still_allows_one_flush_thread_at_a_time() {
         gate: gate.clone(),
     }))
     .flush_timeout(Duration::from_millis(50))
-    .build()
     .unwrap()
+    .build()
     .install();
 
     let held = gate.lock().unwrap();
@@ -729,8 +719,8 @@ fn a_stuck_recorder_does_not_stop_another_recorder() {
     let stuck_appends = Arc::new(Mutex::new(0));
     PanicRecorder::builder(BoxEntrySink::new(LockingSink(stuck_appends.clone())))
         .flush_timeout(Duration::from_millis(50))
-        .build()
         .unwrap()
+        .build()
         .install();
     let t = test_entry_sink();
     recorder(&t).install();
@@ -766,8 +756,8 @@ fn a_panicking_append_frees_the_thread_for_the_next_panic() {
     let appends = Arc::new(AtomicUsize::new(0));
     PanicRecorder::builder(BoxEntrySink::new(PanicOnFirstAppend(appends.clone())))
         .flush_timeout(Duration::from_millis(200))
-        .build()
         .unwrap()
+        .build()
         .install();
 
     let _ = catch_unwind(|| panic!("first"));
@@ -806,8 +796,8 @@ fn a_panic_inside_flush_immediately_does_not_deadlock() {
         metrique_writer::sink::FlushImmediately::new_boxed(PanicOnFirstWrite(writes.clone()));
     PanicRecorder::builder(sink.clone())
         .flush_timeout(Duration::from_millis(200))
-        .build()
         .unwrap()
+        .build()
         .install();
 
     let start = Instant::now();
@@ -828,8 +818,8 @@ fn a_huge_flush_timeout_does_not_panic_in_the_hook() {
     let t = test_entry_sink();
     PanicRecorder::builder(t.sink.clone())
         .flush_timeout(Duration::MAX)
-        .build()
         .unwrap()
+        .build()
         .install();
 
     let _ = catch_unwind(|| panic!("boom"));

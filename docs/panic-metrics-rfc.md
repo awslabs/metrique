@@ -36,8 +36,8 @@ This RFC introduces these new items.
   the flush time limit, whether to keep the panic message, the case style of
   the field names, and the fixed fields of the entry.
 - `PanicRecorderError`: the error `static_field` and `dimension` return when a
-  field name is empty, already used, or a built-in field name, and that `build`
-  returns when the flush timeout is zero with `panic = "abort"`.
+  field name is empty, already used, or a built-in field name, and that
+  `flush_timeout` returns when the timeout is zero with `panic = "abort"`.
 - `PanicMetrics`: a metrics struct for one panic. This is what ends up in the
   sink.
 - `PanicMessage`: an enum that sets whether the panic message is recorded, and
@@ -54,7 +54,7 @@ no default sink, so the caller always names one.
 use metrique_util::panic_metrics::PanicRecorder;
 
 PanicRecorder::builder(my_sink.boxed())
-    .build()?
+    .build()
     .install();
 ```
 
@@ -70,7 +70,7 @@ use metrique::writer::{AttachGlobalEntrySink, BoxEntrySink};
 use metrique_util::panic_metrics::PanicRecorder;
 
 PanicRecorder::builder(BoxEntrySink::lazy(ServiceMetrics::try_sink))
-    .build()?
+    .build()
     .install();
 ```
 
@@ -80,7 +80,7 @@ recorder's: it records the panic, then calls the hook set before `install`.
 Your wrapper decides whether its own work runs before or after it.
 
 ```rust
-PanicRecorder::builder(my_sink.boxed()).build()?.install();
+PanicRecorder::builder(my_sink.boxed()).build().install();
 
 let recorder_hook = std::panic::take_hook();
 std::panic::set_hook(Box::new(move |info| {
@@ -186,12 +186,12 @@ For fields that are the same on every panic, such as the deployment stage, use
 property. `static_field` and `dimension` check the name when they are called,
 and return an error if it is empty, already used by another field, or a
 built-in field name. So only code that adds fields handles that error, and
-`build` does not check names.
+`build` cannot fail.
 
 ```rust
 PanicRecorder::builder(my_sink.boxed())
     .static_field("Stage", "prod")?
-    .build()?
+    .build()
     .install();
 ```
 
@@ -268,8 +268,10 @@ finish in time. With a flush timeout of `Duration::ZERO`, the helper thread
 appends the entry but does not flush, and the panicking thread does not wait,
 so the entry is lost if the process exits first. Zero is only useful when the
 process survives the panic. With `panic = "abort"` the process always ends when
-the hook returns, so `build` rejects a zero timeout (detected with
-`cfg!(panic = "abort")`).
+the hook returns, so `flush_timeout` rejects a zero timeout (detected with
+`cfg!(panic = "abort")`). The check runs when the timeout is set, so `build`
+cannot fail. It cannot be a compile error, because the timeout is a value the
+program chooses at run time, for example from its configuration.
 
 Each thread has at most one helper thread for a given recorder at a time. The
 helper frees its slot once its append and flush return. If a thread panics
@@ -330,7 +332,9 @@ pub struct PanicRecorderBuilder { /* private */ }
 impl PanicRecorderBuilder {
     /// How long the panicking thread waits for the sink to flush.
     /// Default 2 seconds. `Duration::ZERO` appends without flushing or waiting.
-    pub fn flush_timeout(self, timeout: Duration) -> Self;
+    /// Fails if the timeout is zero and the program is built with
+    /// `panic = "abort"`.
+    pub fn flush_timeout(self, timeout: Duration) -> Result<Self, PanicRecorderError>;
 
     /// Whether the panic message is recorded, and how much of it.
     /// This is only the message passed to `panic!`, not a backtrace.
@@ -365,9 +369,9 @@ impl PanicRecorderBuilder {
         value: impl Into<String>,
     ) -> Result<Self, PanicRecorderError>;
 
-    /// Finish building. Fails if the flush timeout is zero and the program is
-    /// built with `panic = "abort"`. Field names are checked when they are set.
-    pub fn build(self) -> Result<PanicRecorder, PanicRecorderError>;
+    /// Finish building. This cannot fail: each setting is checked when it is
+    /// set.
+    pub fn build(self) -> PanicRecorder;
 }
 
 /// Why a `PanicRecorderBuilder` setting was rejected.
@@ -378,7 +382,8 @@ pub enum PanicRecorderError {
     #[non_exhaustive]
     InvalidFieldName { name: String },
     /// The flush timeout is zero and the program is built with
-    /// `panic = "abort"`, so no panic would be recorded. Returned by `build`.
+    /// `panic = "abort"`, so no panic would be recorded. Returned by
+    /// `flush_timeout`.
     ZeroFlushTimeoutWithAbort,
 }
 
