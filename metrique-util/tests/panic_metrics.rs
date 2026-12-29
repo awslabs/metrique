@@ -7,13 +7,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use metrique::CloseValue;
 use metrique::emf::Emf;
-use metrique::test_util::{TestEntry, TestEntrySink, test_entry_sink, test_metric};
+use metrique::test_util::{TestEntry, TestEntrySink, test_entry_sink};
 use metrique::unit_of_work::metrics;
 use metrique::writer::format::Format;
 use metrique::writer::sink::{FlushWait, global_entry_sink};
 use metrique::writer::{
     AttachGlobalEntrySink, BoxEntry, BoxEntrySink, Entry, EntrySink, EntryWriter,
 };
+use metrique_util::MetricNameStyle;
 use metrique_util::panic_metrics::{PanicMessage, PanicMetrics, PanicRecorder, PanicRecorderError};
 
 const LOCATION: &str = "[location]";
@@ -48,6 +49,57 @@ fn capture(recorder: PanicRecorder, body: impl FnOnce() + Send + 'static) -> Pan
     captured.lock().unwrap().take().expect("hook ran")
 }
 
+// Records one panic raised by `body`, on a thread named `test`, through `recorder`.
+fn record_panic(recorder: PanicRecorder, body: impl FnOnce() + Send + 'static) {
+    with_hook(
+        move |info| recorder.record(info),
+        || {
+            let _ = std::thread::Builder::new()
+                .name("test".into())
+                .spawn(body)
+                .unwrap()
+                .join();
+        },
+    );
+}
+
+// Records one panic through `recorder`, which writes to `t`, and returns the entry.
+fn recorded(
+    t: &TestEntrySink,
+    recorder: PanicRecorder,
+    body: impl FnOnce() + Send + 'static,
+) -> TestEntry {
+    record_panic(recorder, body);
+    t.inspector.entries().pop().expect("an entry")
+}
+
+// Formats each appended entry as EMF at a fixed timestamp.
+#[derive(Clone, Default)]
+struct EmfSink(Arc<Mutex<String>>);
+
+impl EmfSink {
+    fn text(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl EntrySink<BoxEntry> for EmfSink {
+    fn append(&self, entry: BoxEntry) {
+        let mut out = Vec::new();
+        Emf::all_validations("Ns".to_owned(), vec![vec![]])
+            .format(&AtEpoch(entry), &mut out)
+            .unwrap();
+        self.0
+            .lock()
+            .unwrap()
+            .push_str(&String::from_utf8(out).unwrap());
+    }
+
+    fn flush_async(&self) -> FlushWait {
+        FlushWait::ready()
+    }
+}
+
 // Writes a fixed timestamp so EMF snapshots do not change between runs.
 struct AtEpoch<E>(E);
 
@@ -71,7 +123,8 @@ fn emf<M: CloseValue<Closed: metrique::InflectableEntry>>(metrics: M) -> String 
 
 // Replaces the `file:line:column` value so snapshots do not change when lines move.
 fn redact_location(out: &str) -> String {
-    let key = [r#""Location":""#, r#"Location: ""#]
+    // Also matches `location`, `AppLocation` and `app_location`.
+    let key = [r#"ocation":""#, r#"ocation: ""#]
         .into_iter()
         .find(|k| out.contains(k))
         .expect("location");
@@ -167,10 +220,10 @@ fn app_hook_wraps_the_installed_recorder() {
 #[test]
 fn unnamed_thread_has_no_thread_field() {
     let t = test_entry_sink();
-    let metrics = capture(recorder(&t), || {
+    let e = recorded(&t, recorder(&t), || {
         let _ = std::thread::spawn(|| panic!("boom")).join();
     });
-    let e = test_metric(metrics);
+    assert!(e.values.contains_key("Location"));
     assert!(!e.values.contains_key("Thread"));
 }
 
@@ -181,48 +234,74 @@ fn message_is_cut_or_left_out() {
         .message_capture(PanicMessage::include_chars(4))
         .build()
         .unwrap();
-    let e = test_metric(capture(cut, || panic!("boom and more")));
+    let e = recorded(&t, cut, || panic!("boom and more"));
     assert_eq!(e.values["Message"], "boom");
 
-    let default = test_metric(capture(recorder(&t), || panic!("{}", "x".repeat(2000))));
+    let default = recorded(&t, recorder(&t), || panic!("{}", "x".repeat(2000)));
     assert_eq!(default.values["Message"].chars().count(), 512);
 
     let omit = PanicRecorder::builder(t.sink.clone())
         .message_capture(PanicMessage::omit())
         .build()
         .unwrap();
-    let e = test_metric(capture(omit, || panic!("secret")));
+    let e = recorded(&t, omit, || panic!("secret"));
+    assert!(e.values.contains_key("Location"));
     assert!(!e.values.contains_key("Message"));
 
     let multibyte = PanicRecorder::builder(t.sink.clone())
         .message_capture(PanicMessage::include_chars(2))
         .build()
         .unwrap();
-    let e = test_metric(capture(multibyte, || panic!("héé")));
+    let e = recorded(&t, multibyte, || panic!("héé"));
     assert_eq!(e.values["Message"], "hé");
 
-    let e = test_metric(capture(recorder(&t), || panic_any(42)));
+    let e = recorded(&t, recorder(&t), || panic_any(42));
+    assert!(e.values.contains_key("Location"));
     assert!(!e.values.contains_key("Message"));
 }
 
 #[test]
 fn emf_has_one_dimension() {
-    let t = test_entry_sink();
-    let out = emf(capture(recorder(&t), || panic!("boom")));
-    insta::assert_snapshot!(redact_location(&out));
+    let out = EmfSink::default();
+    let recorder = PanicRecorder::builder(BoxEntrySink::new(out.clone()))
+        .build()
+        .unwrap();
+    record_panic(recorder, || panic!("boom"));
+    insta::assert_snapshot!(redact_location(&out.text()));
 }
 
 #[test]
 fn emf_with_custom_dimension_and_static_fields() {
-    let t = test_entry_sink();
-    let custom = PanicRecorder::builder(t.sink.clone())
+    let out = EmfSink::default();
+    let custom = PanicRecorder::builder(BoxEntrySink::new(out.clone()))
         .dimension("Component", "Worker")
         .static_field("Stage", "prod")
         .static_field("Region", "us-east-1")
         .build()
         .unwrap();
-    let out = emf(capture(custom, || panic!("boom")));
-    insta::assert_snapshot!(redact_location(&out));
+    record_panic(custom, || panic!("boom"));
+    insta::assert_snapshot!(redact_location(&out.text()));
+}
+
+#[test]
+fn name_style_sets_the_built_in_names() {
+    let t = test_entry_sink();
+    let mut out = String::new();
+    for style in [
+        MetricNameStyle::PascalCase,
+        MetricNameStyle::SnakeCase,
+        MetricNameStyle::KebabCase,
+        MetricNameStyle::Identity,
+    ] {
+        let styled = PanicRecorder::builder(t.sink.clone())
+            .name_style(style)
+            .static_field("stage", "prod")
+            .build()
+            .unwrap();
+        let e = recorded(&t, styled, || panic!("boom"));
+        out += &format!("== {style:?}\n{}", entry_snapshot(&e));
+    }
+    insta::assert_snapshot!(out);
 }
 
 #[test]
@@ -244,6 +323,29 @@ fn flattens_into_an_application_struct() {
 }
 
 #[test]
+fn flattened_names_follow_the_parent_entry() {
+    #[metrics(rename_all = "snake_case")]
+    struct MyPanicMetrics {
+        request_kind: &'static str,
+        #[metrics(flatten, prefix = "app_")]
+        panic: PanicMetrics,
+    }
+
+    let t = test_entry_sink();
+    let kebab = PanicRecorder::builder(t.sink.clone())
+        .name_style(MetricNameStyle::KebabCase)
+        .static_field("Stage", "prod")
+        .build()
+        .unwrap();
+    let panic = capture(kebab, || panic!("boom"));
+    let out = emf(MyPanicMetrics {
+        request_kind: "Get",
+        panic,
+    });
+    insta::assert_snapshot!(redact_location(&out));
+}
+
+#[test]
 fn build_rejects_empty_or_repeated_field_names() {
     let t = test_entry_sink();
     let b = || PanicRecorder::builder(t.sink.clone());
@@ -256,6 +358,21 @@ fn build_rejects_empty_or_repeated_field_names() {
             b().static_field("Stage", "a").static_field("Stage", "b"),
             "Stage",
         ),
+        (
+            b().name_style(MetricNameStyle::SnakeCase)
+                .static_field("panic_count", "x"),
+            "panic_count",
+        ),
+        (
+            b().name_style(MetricNameStyle::KebabCase)
+                .dimension("panic-count", "x"),
+            "panic-count",
+        ),
+        (
+            b().name_style(MetricNameStyle::Identity)
+                .static_field("message", "x"),
+            "message",
+        ),
     ];
     for (builder, name) in cases {
         match builder.build() {
@@ -263,6 +380,19 @@ fn build_rejects_empty_or_repeated_field_names() {
             other => panic!("{name}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn build_checks_built_in_names_in_the_name_style() {
+    let t = test_entry_sink();
+    let b = || PanicRecorder::builder(t.sink.clone());
+    assert!(b().static_field("location", "x").build().is_ok());
+    assert!(
+        b().name_style(MetricNameStyle::SnakeCase)
+            .static_field("Location", "x")
+            .build()
+            .is_ok()
+    );
 }
 
 global_entry_sink! { PanicTestGlobal }

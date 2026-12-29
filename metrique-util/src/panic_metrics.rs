@@ -48,23 +48,28 @@
 //!
 //! `PanicCount` (always 1) is the only metric. `Location`, `Thread` and
 //! `Message` are properties. In EMF the entry has one dimension, `Event=Panic`
-//! by default; see [`PanicRecorderBuilder::dimension`].
+//! by default; see [`PanicRecorderBuilder::dimension`]. These are the names
+//! with the default name style; see [Field names](#field-names).
 //!
 //! # Field names
 //!
-//! The built-in fields are named in PascalCase: `PanicCount`, `Location`,
-//! `Thread` and `Message`. A parent struct's `rename_all` does not change
-//! them. If you flatten [`PanicMetrics`] with
-//! `#[metrics(flatten, prefix = "...")]`, the prefix is added to them.
+//! The built-in fields are `panic_count`, `location`, `thread` and `message`
+//! in Rust, and their names are written in a case style.
+//! [`PanicRecorder::record`] and [`PanicRecorder::install`] use the recorder's
+//! [`name_style`](PanicRecorderBuilder::name_style), which is PascalCase by
+//! default: `PanicCount`, `Location`, `Thread` and `Message`. If you flatten
+//! [`PanicMetrics`] into your own struct, your entry's `rename_all` is used
+//! instead (the Rust names if none is set), and a prefix in
+//! `#[metrics(flatten, prefix = "...")]` is added to these names.
 //!
 //! The names you pass to [`PanicRecorderBuilder::dimension`] and
-//! [`PanicRecorderBuilder::static_field`] are written exactly as given.
-//! `rename_all` and `prefix` only rename fields that the `#[metrics]` macro
-//! sees at compile time, and these names are chosen at run time. So write them
-//! in the case you want in the output, and include any prefix in the name
-//! itself. For example, `.static_field("stage", "prod")` writes `stage` next
-//! to `PanicCount`, and flattening with a prefix adds it to `PanicCount` but
-//! not to `Event`.
+//! [`PanicRecorderBuilder::static_field`] are written exactly as given. The
+//! name style, `rename_all` and `prefix` only rename fields that the
+//! `#[metrics]` macro sees at compile time, and these names are chosen at run
+//! time. So write them in the case you want in the output, and include any
+//! prefix in the name itself. For example, `.static_field("stage", "prod")`
+//! writes `stage` next to `PanicCount`, and flattening with a prefix adds it
+//! to `PanicCount` but not to `Event`.
 //!
 //! # Not covered
 //!
@@ -83,13 +88,27 @@ use std::task::{Context, Wake, Waker};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
+use metrique::CloseValue;
 use metrique::emf::EntryDimensions;
 use metrique::unit_of_work::metrics;
 use metrique::writer::{AnyEntrySink, BoxEntrySink, Entry, EntryWriter};
 
+use crate::MetricNameStyle;
+use crate::dynamic_inflection::DynamicInflectionEntry;
+
 const DEFAULT_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_MAX_MESSAGE_CHARS: usize = 512;
-const BUILT_IN_FIELDS: [&str; 4] = ["PanicCount", "Location", "Thread", "Message"];
+const DEFAULT_NAME_STYLE: MetricNameStyle = MetricNameStyle::PascalCase;
+
+// The built-in field names as `record` writes them in `style`. Unknown styles
+// fall back to the Rust names, as `DynamicInflectionEntry` does.
+fn built_in_fields(style: MetricNameStyle) -> [&'static str; 4] {
+    match style {
+        MetricNameStyle::PascalCase => ["PanicCount", "Location", "Thread", "Message"],
+        MetricNameStyle::KebabCase => ["panic-count", "location", "thread", "message"],
+        _ => ["panic_count", "location", "thread", "message"],
+    }
+}
 
 thread_local! {
     static IN_FLUSH_THREAD: Cell<bool> = const { Cell::new(false) };
@@ -112,6 +131,7 @@ pub struct PanicRecorder {
     sink: BoxEntrySink,
     flush_timeout: Duration,
     message: PanicMessage,
+    name_style: MetricNameStyle,
     fields: Arc<RecorderFields>,
     id: usize,
 }
@@ -174,7 +194,13 @@ impl PanicRecorder {
             return;
         }
         let entry = PanicMetrics::from_hook_info(info, self);
-        append_and_flush(entry, self.sink.clone(), self.flush_timeout, helper);
+        append_and_flush(
+            entry,
+            self.name_style,
+            self.sink.clone(),
+            self.flush_timeout,
+            helper,
+        );
     }
 
     /// Set a panic hook that calls [`record`](Self::record), then the hook
@@ -195,12 +221,13 @@ impl PanicRecorder {
 /// Builds a [`PanicRecorder`].
 ///
 /// Defaults: 2 second flush timeout, first 512 characters of the message,
-/// dimension `Event=Panic`.
+/// dimension `Event=Panic`, PascalCase field names.
 #[derive(Debug)]
 pub struct PanicRecorderBuilder {
     sink: BoxEntrySink,
     flush_timeout: Duration,
     message: PanicMessage,
+    name_style: MetricNameStyle,
     dimension: (String, String),
     static_fields: Vec<(String, String)>,
 }
@@ -211,6 +238,7 @@ impl PanicRecorderBuilder {
             sink,
             flush_timeout: DEFAULT_FLUSH_TIMEOUT,
             message: PanicMessage::include_chars(DEFAULT_MAX_MESSAGE_CHARS),
+            name_style: DEFAULT_NAME_STYLE,
             dimension: ("Event".to_owned(), "Panic".to_owned()),
             static_fields: Vec::new(),
         }
@@ -239,6 +267,19 @@ impl PanicRecorderBuilder {
         self
     }
 
+    /// The case style of the built-in field names in the entries that
+    /// [`record`](PanicRecorder::record) and [`install`](PanicRecorder::install)
+    /// write. Default [`MetricNameStyle::PascalCase`], which writes
+    /// `PanicCount`. [`MetricNameStyle::SnakeCase`] writes `panic_count`.
+    ///
+    /// The dimension and static field names are written as given, in any
+    /// style. A [`PanicMetrics`] that you flatten into your own struct uses
+    /// your entry's `rename_all` instead. See [Field names](self#field-names).
+    pub fn name_style(mut self, style: MetricNameStyle) -> Self {
+        self.name_style = style;
+        self
+    }
+
     /// The entry's EMF dimension. Default `("Event", "Panic")`.
     ///
     /// Every format writes it as a string field. EMF also adds `name` to each
@@ -247,8 +288,9 @@ impl PanicRecorderBuilder {
     /// dimension and write a plain property. `metrique-otel` makes it an
     /// attribute, as it does for every string field.
     ///
-    /// `name` is written exactly as given. `rename_all` and `prefix` do not
-    /// change it; see [Field names](self#field-names).
+    /// `name` is written exactly as given. The [name style](Self::name_style),
+    /// `rename_all` and `prefix` do not change it; see
+    /// [Field names](self#field-names).
     pub fn dimension(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.dimension = (name.into(), value.into());
         self
@@ -257,8 +299,9 @@ impl PanicRecorderBuilder {
     /// A property with a fixed value, written on every entry, such as the
     /// deployment stage. Can be called more than once.
     ///
-    /// `name` is written exactly as given. `rename_all` and `prefix` do not
-    /// change it; see [Field names](self#field-names).
+    /// `name` is written exactly as given. The [name style](Self::name_style),
+    /// `rename_all` and `prefix` do not change it; see
+    /// [Field names](self#field-names).
     pub fn static_field(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.static_fields.push((name.into(), value.into()));
         self
@@ -267,13 +310,15 @@ impl PanicRecorderBuilder {
     /// Finish building.
     ///
     /// Fails if a dimension or static field name is empty or used twice
-    /// (including the built-in field names), or if the flush timeout is zero
-    /// and the program is built with `panic = "abort"`. Names are compared
-    /// exactly as written, so `location` does not clash with `Location`.
+    /// (including the built-in field names in the recorder's
+    /// [name style](Self::name_style)), or if the flush timeout is zero and the
+    /// program is built with `panic = "abort"`. Names are compared exactly as
+    /// written, so with the default name style `location` does not clash with
+    /// `Location`.
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError> {
         check_flush_timeout(self.flush_timeout, cfg!(panic = "abort"))?;
         let (dimension_name, dimension_value) = self.dimension;
-        let mut seen: Vec<&str> = BUILT_IN_FIELDS.to_vec();
+        let mut seen: Vec<&str> = built_in_fields(self.name_style).to_vec();
         for name in std::iter::once(&dimension_name).chain(self.static_fields.iter().map(|f| &f.0))
         {
             if name.is_empty() || seen.contains(&name.as_str()) {
@@ -288,6 +333,7 @@ impl PanicRecorderBuilder {
             sink: self.sink,
             flush_timeout: self.flush_timeout,
             message: self.message,
+            name_style: self.name_style,
             fields: Arc::new(RecorderFields {
                 dimensions,
                 dimension_name,
@@ -373,9 +419,13 @@ impl PanicMessage {
 
 /// The metrics entry for one panic.
 ///
-/// Fields: `PanicCount` (always 1), `Location` (`file:line:column`), `Thread`
-/// (if the thread is named) and `Message`, plus the recorder's dimension and
-/// static fields.
+/// Fields: `panic_count` (always 1), `location` (`file:line:column`), `thread`
+/// (if the thread is named) and `message`, plus the recorder's dimension and
+/// static fields. The built-in names are written in the case style of the
+/// entry: [`PanicRecorder::record`] uses the recorder's
+/// [name style](PanicRecorderBuilder::name_style), PascalCase by default, and an
+/// entry you flatten this into uses its `rename_all`. See
+/// [Field names](self#field-names).
 ///
 /// # Flattening
 ///
@@ -384,14 +434,17 @@ impl PanicMessage {
 /// the entry, and do your own flush and timeout. The parent must not set
 /// `emf::dimension_sets`, because this entry already sets its dimension.
 ///
-/// A `prefix` in `#[metrics(flatten, prefix = "...")]` is added to the
-/// built-in field names, but not to the recorder's dimension and static
-/// fields. The parent's `rename_all` changes neither. See
-/// [Field names](self#field-names).
+/// The parent's `rename_all`, and a `prefix` in
+/// `#[metrics(flatten, prefix = "...")]`, apply to the built-in field names but
+/// not to the recorder's dimension and static fields. The recorder's name
+/// style does not apply here. [`build`](PanicRecorderBuilder::build) checks
+/// the dimension and static field names against the built-in names in the
+/// recorder's name style, so if the parent uses another style, choose names
+/// that do not match a built-in name in that style.
 ///
 /// For fixed fields only, use [`PanicRecorderBuilder::static_field`] with
 /// [`PanicRecorder::install`] instead. That needs no custom hook.
-#[metrics(rename_all = "PascalCase")]
+#[metrics]
 pub struct PanicMetrics {
     panic_count: u64,
     location: Option<String>,
@@ -486,7 +539,13 @@ impl Entry for SharedRecorderFields {
 // to start), which lets the panicking thread start another helper. It is held
 // through the flush because a `poll` that blocks is not stopped by the
 // deadline.
-fn append_and_flush(entry: PanicMetrics, sink: BoxEntrySink, timeout: Duration, helper: Arc<()>) {
+fn append_and_flush(
+    entry: PanicMetrics,
+    name_style: MetricNameStyle,
+    sink: BoxEntrySink,
+    timeout: Duration,
+    helper: Arc<()>,
+) {
     let deadline = Instant::now().checked_add(timeout);
     // Only one message is ever sent. `std::sync::mpsc` is used because std has
     // no stable oneshot, and the hook needs a blocking `recv_timeout` without
@@ -503,7 +562,10 @@ fn append_and_flush(entry: PanicMetrics, sink: BoxEntrySink, timeout: Duration, 
             let done_tx = done_tx;
             let helper = helper;
             IN_FLUSH_THREAD.with(|f| f.set(true));
-            drop(entry.append_on_drop(sink.clone()));
+            sink.append_any(DynamicInflectionEntry {
+                entry: entry.close(),
+                name_style,
+            });
             let outcome = if timeout.is_zero() {
                 FlushOutcome::Completed
             } else {

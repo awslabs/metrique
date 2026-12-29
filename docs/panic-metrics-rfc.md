@@ -33,8 +33,8 @@ This RFC introduces these new items.
   its own panic hook, and `install`, which sets a hook that does this and then
   calls the previous hook.
 - `PanicRecorderBuilder`: builds a `PanicRecorder` for a given sink. It sets
-  the flush time limit, whether to keep the panic message, and the fixed fields
-  of the entry.
+  the flush time limit, whether to keep the panic message, the case style of
+  the field names, and the fixed fields of the entry.
 - `PanicRecorderError`: the error `PanicRecorderBuilder::build` returns when a
   field name is empty or used twice.
 - `PanicMetrics`: a metrics struct for one panic. This is what ends up in the
@@ -145,9 +145,10 @@ The fields in v1 are `PanicCount` (always 1), `Location` (file, line, column),
 `Thread` (the thread name, if it has one) and `Message` (the panic message,
 cut to a maximum length). Only the panic message is recorded. There is no
 backtrace in v1. A panic whose payload is not a string, such as one from
-`std::panic::panic_any`, has no `Message` field. These names are PascalCase,
-and a parent struct's `rename_all` does not change them. "Adding your own
-fields" covers field names in more detail.
+`std::panic::panic_any`, has no `Message` field. These are the names with the
+default name style, PascalCase. `PanicRecorderBuilder::name_style` sets another
+style, and an entry that flattens `PanicMetrics` uses its own `rename_all`.
+"Adding your own fields" covers field names in more detail.
 
 An entry written as EMF looks like this:
 
@@ -209,14 +210,25 @@ struct MyPanicMetrics {
 }
 ```
 
+The built-in fields are `panic_count`, `location`, `thread` and `message` in
+Rust. `PanicMetrics` sets no `rename_all`, following metrique's guidance for
+libraries, so their names are written in the case style of the entry. `record`
+uses the recorder's name style, which `PanicRecorderBuilder::name_style` sets
+and which is PascalCase by default. An entry that flattens `PanicMetrics` uses
+its own `rename_all`, and a `prefix` in `#[metrics(flatten, prefix = "...")]`
+is added to the built-in names. The tokio and sysinfo reporters in
+metrique-util also take a `MetricNameStyle`, and they default to the Rust
+names. The recorder defaults to PascalCase instead because its default
+dimension, `Event`, is not renamed, so PascalCase keeps the default entry in
+one style.
+
 Names passed to `static_field` and `dimension` are written exactly as given.
-metrique's `rename_all` and `prefix` only rename fields that the `#[metrics]`
-macro sees at compile time, and these names are chosen at run time. So write
-them in the case you want in the output, and include any prefix in the name
-itself. A `prefix` in `#[metrics(flatten, prefix = "...")]` is added to the
-built-in field names, but not to the dimension and static fields. `build`
-compares names exactly as written, so `location` does not clash with
-`Location`.
+The name style, `rename_all` and `prefix` only rename fields that the
+`#[metrics]` macro sees at compile time, and these names are chosen at run
+time. So write them in the case you want in the output, and include any prefix
+in the name itself. `build` checks them against the built-in names in the
+recorder's name style. Names are compared exactly as written, so with the
+default style `location` does not clash with `Location`.
 
 ## Flush timeouts
 
@@ -308,7 +320,7 @@ impl PanicRecorder {
 /// Settings for a `PanicRecorder`.
 ///
 /// Defaults: 2 second flush timeout, first 512 characters of the message,
-/// dimension `Event=Panic`.
+/// dimension `Event=Panic`, PascalCase field names.
 pub struct PanicRecorderBuilder { /* private */ }
 
 impl PanicRecorderBuilder {
@@ -321,21 +333,27 @@ impl PanicRecorderBuilder {
     /// Default `PanicMessage::include_chars(512)`.
     pub fn message_capture(self, message: PanicMessage) -> Self;
 
+    /// The case style of the built-in field names that `record` writes.
+    /// Default `MetricNameStyle::PascalCase`. The dimension and static field
+    /// names are written as given.
+    pub fn name_style(self, style: MetricNameStyle) -> Self;
+
     /// The entry's EMF dimension. Default `("Event", "Panic")`.
     /// Other formats write it as a string field. The name is written exactly
-    /// as given; `rename_all` and `prefix` do not change it.
+    /// as given; the name style, `rename_all` and `prefix` do not change it.
     pub fn dimension(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
     /// A property written on every entry, with a fixed value that is chosen
     /// when the recorder is built. Use it for values such as the deployment stage.
-    /// The name is written exactly as given; `rename_all` and `prefix` do not
-    /// change it.
+    /// The name is written exactly as given; the name style, `rename_all` and
+    /// `prefix` do not change it.
     pub fn static_field(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
     /// Finish building. Fails if a dimension or static field name is empty or
     /// used twice (including the built-in field names), or if the flush
     /// timeout is zero and the program is built with `panic = "abort"`.
-    /// Names are compared exactly as written.
+    /// Names are compared exactly as written, against the built-in names in
+    /// the recorder's name style.
     pub fn build(self) -> Result<PanicRecorder, PanicRecorderError>;
 }
 
@@ -366,11 +384,13 @@ impl PanicMessage {
 
 /// The metrics entry for one panic.
 ///
-/// Fields: `PanicCount` (always 1), `Location` (file, line and column),
-/// `Thread` (the thread name, if it has one) and `Message` (the panic message).
+/// Fields: `panic_count` (always 1), `location` (file, line and column),
+/// `thread` (the thread name, if it has one) and `message` (the panic message).
+/// Their names are written in the entry's case style: the recorder's name
+/// style in `record`, or the `rename_all` of the entry it is flattened into.
 /// The recorder's dimension and fixed fields are added to every entry. Their
 /// names are written exactly as given and are not prefixed.
-#[metrics(rename_all = "PascalCase")]
+#[metrics]
 pub struct PanicMetrics { /* the dimension and static fields are carried as entry configuration */ }
 impl PanicMetrics {
     /// Build the entry for one panic from the hook's `info`, using the settings
