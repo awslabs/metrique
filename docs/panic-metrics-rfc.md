@@ -126,15 +126,20 @@ runs afterward.
 can turn it into an entry and write it to a sink like any other.
 
 `PanicCount` is the metric. Every other field is a property, so it can be
-searched in logs without adding metric cardinality. This holds in any format.
+searched in logs without adding metric cardinality. This holds in EMF, JSON and
+`LocalFormat`. `metrique-otel` makes every string field an attribute, so there
+each distinct value is a separate series.
 
 In EMF, the entry also has one dimension, by default `Event` with the value
 `Panic`. Both the name and the value can be changed with
 `PanicRecorderBuilder::dimension`. The default is `Event` rather than
 `Operation` because a panic is not an operation, and servers such as smithy-rs
 already write the operation name under their own property. A dimension is a field whose name is also
-listed under `Dimensions`, as in the example below. Other formats ignore the
-dimension and write `Event` as a plain property.
+listed under `Dimensions`, as in the example below. EMF adds it to each
+dimension set the formatter is configured with, so `[["Service"]]` becomes
+`[["Service", "Event"]]`. JSON and `LocalFormat` ignore the dimension and
+write `Event` as a plain property. `metrique-otel` makes it an attribute, as
+it does for every string field.
 
 The fields in v1 are `PanicCount` (always 1), `Location` (file, line, column),
 `Thread` (the thread name, if it has one) and `Message` (the panic message,
@@ -306,7 +311,7 @@ impl PanicRecorderBuilder {
     pub fn message_capture(self, message: PanicMessage) -> Self;
 
     /// The entry's EMF dimension. Default `("Event", "Panic")`.
-    /// Other formats write it as a plain property.
+    /// Other formats write it as a string field.
     pub fn dimension(self, name: impl Into<String>, value: impl Into<String>) -> Self;
 
     /// A property written on every entry, with a fixed value that is chosen

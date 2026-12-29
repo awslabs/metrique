@@ -225,7 +225,11 @@ impl PanicRecorderBuilder {
 
     /// The entry's EMF dimension. Default `("Event", "Panic")`.
     ///
-    /// Other formats write it as a plain property.
+    /// Every format writes it as a string field. EMF also adds `name` to each
+    /// dimension set the formatter is configured with, so `[["Service"]]`
+    /// becomes `[["Service", "Event"]]`. JSON and `LocalFormat` ignore the
+    /// dimension and write a plain property. `metrique-otel` makes it an
+    /// attribute, as it does for every string field.
     pub fn dimension(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.dimension = (name.into(), value.into());
         self
