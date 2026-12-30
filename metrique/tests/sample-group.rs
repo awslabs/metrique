@@ -75,6 +75,37 @@ fn test_sample_group_my_metric() {
 }
 
 #[test]
+fn vec_preserves_sample_groups_and_descriptors_in_order() {
+    #[metrics]
+    enum Label {
+        Region {
+            #[metrics(sample_group)]
+            region: &'static str,
+        },
+        Zone {
+            #[metrics(sample_group)]
+            zone: &'static str,
+        },
+    }
+
+    let labels = vec![Label::Region { region: "west" }, Label::Zone { zone: "a" }];
+    let entry = RootEntry::new(labels.close());
+    assert_eq!(
+        entry.sample_group().collect::<Vec<_>>(),
+        [
+            ("region".into(), "west".into()),
+            ("zone".into(), "a".into())
+        ]
+    );
+    let descriptors = entry.descriptors().unwrap();
+    let names: Vec<_> = descriptors
+        .iter()
+        .flat_map(|d| d.fields().map(|field| field.base_name()))
+        .collect();
+    assert_eq!(names, ["region", "zone"]);
+}
+
+#[test]
 fn test_sample_group_flatten_entry() {
     let metric = FlattenEntry {
         operation: Operation::CountGeese,
