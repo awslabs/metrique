@@ -10,11 +10,15 @@
 //! - Dynamic dimensions from external systems
 //! - Runtime-determined metric names based on request context
 //!
+//! When the number of fields also varies, use `#[metrics(flatten)]` on a `Vec<Flex<T>>`.
+//! Each set value is written under its own key in vector order. Choose keys that are
+//! unique across the entire entry.
+//!
 //! # Example
 //!
 //! ```rust
 //! use metrique::{flex::Flex, unit_of_work::metrics};
-//! use std::time::SystemTime;
+//! use std::time::{Duration, SystemTime};
 //!
 //! #[metrics]
 //! struct DynamicMetrics {
@@ -25,6 +29,8 @@
 //!     // Dynamic field - key name determined at runtime
 //!     #[metrics(flatten)]
 //!     dynamic_count: Flex<usize>,
+//!     #[metrics(flatten)]
+//!     timings: Vec<Flex<Duration>>,
 //! }
 //!
 //! // Usage - flexible builder API
@@ -33,6 +39,10 @@
 //!     timestamp: SystemTime::now(),
 //!     operation: "ProcessRequest",
 //!     dynamic_count: Flex::new(field_name).with_value(42),
+//!     timings: vec![
+//!         Flex::new("lookup").with_value(Duration::from_millis(3)),
+//!         Flex::new("fetch").with_value(Duration::from_millis(7)),
+//!     ],
 //! };
 //! ```
 use std::borrow::Cow;

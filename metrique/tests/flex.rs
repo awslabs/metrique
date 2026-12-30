@@ -5,7 +5,7 @@
 
 use metrique::writer::test_util;
 use metrique::{Flex, unit_of_work::metrics};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[metrics]
 struct TestMetrics {
@@ -91,6 +91,36 @@ fn test_flex_unset_field_omitted() {
     assert!(!entry.metrics.contains_key("missing_field"));
     assert!(!entry.values.contains_key("missing_field"));
 }
+
+#[metrics]
+struct DynamicTimings {
+    #[metrics(flatten)]
+    timings: Vec<Flex<Duration>>,
+}
+
+#[test]
+fn test_flex_vec_writes_each_set_field() {
+    let entry = test_util::test_metric(DynamicTimings {
+        timings: vec![
+            Flex::new("lookup_ms").with_value(Duration::from_millis(3)),
+            Flex::new("skipped_ms"),
+            Flex::new("fetch_ms").with_value(Duration::from_millis(7)),
+        ],
+    });
+
+    assert_eq!(entry.metrics["lookup_ms"], 3.0);
+    assert_eq!(entry.metrics["fetch_ms"], 7.0);
+    assert!(!entry.metrics.contains_key("skipped_ms"));
+    assert!(!entry.values.contains_key("skipped_ms"));
+}
+
+#[test]
+fn test_empty_flex_vec_writes_no_fields() {
+    let entry = test_util::test_metric(DynamicTimings { timings: vec![] });
+    assert!(entry.metrics.is_empty());
+    assert!(entry.values.is_empty());
+}
+
 #[metrics]
 struct TimestampMetrics {
     #[metrics(timestamp)]
@@ -104,7 +134,7 @@ struct TimestampMetrics {
 fn test_flex_close_value_called() {
     use metrique::timers::TimestampOnClose;
     use metrique_timesource::{TimeSource, fakes::StaticTimeSource, set_time_source};
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     let test_util::TestEntrySink { inspector, sink } = test_util::test_entry_sink();
 

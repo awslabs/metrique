@@ -42,6 +42,29 @@ impl<NS: NameStyle, T: InflectableEntry<NS>> InflectableEntry<NS> for Option<T> 
     }
 }
 
+impl<NS: NameStyle, T: InflectableEntry<NS>> InflectableEntry<NS> for Vec<T> {
+    fn write<'a>(&'a self, writer: &mut impl EntryWriter<'a>) {
+        for entry in self {
+            entry.write(writer);
+        }
+    }
+
+    fn sample_group(&self) -> impl Iterator<Item = SampleGroupElement> {
+        self.iter().flat_map(|entry| entry.sample_group())
+    }
+
+    fn descriptors(&self) -> metrique_writer_core::Descriptors<'_> {
+        let mut descriptors = metrique_writer_core::Descriptors::available([]);
+        for entry in self {
+            descriptors = descriptors.chain(entry.descriptors());
+            if !descriptors.is_available() {
+                break;
+            }
+        }
+        descriptors
+    }
+}
+
 impl<NS: NameStyle, T: InflectableEntry<NS> + ?Sized> InflectableEntry<NS> for Box<T> {
     fn write<'a>(&'a self, writer: &mut impl EntryWriter<'a>) {
         (**self).write(writer)
