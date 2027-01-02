@@ -1,7 +1,12 @@
 use assert2::check;
+use metrique::emf::{
+    Emf,
+    flags::{HighStorageResolution, NoMetric},
+};
 use metrique::test_util::TestEntrySink;
 use metrique::unit::Microsecond;
-use metrique::{test_util::test_entry_sink, unit_of_work::metrics};
+use metrique::writer::format::Format;
+use metrique::{CloseValue, RootEntry, test_util::test_entry_sink, unit_of_work::metrics};
 use metrique_aggregation::histogram::{
     AggregationStrategy, AtomicExponentialAggregationStrategy, ExponentialAggregationStrategy,
     Histogram, SharedAggregationStrategy, SharedHistogram, SortAndMerge,
@@ -622,4 +627,41 @@ fn test_histogram_microsecond_accuracy() {
     let buckets = &entry.metrics["histogram"].distribution;
     check_accuracy(0.005, buckets, 50.0, 6.25);
     check_accuracy(1.0, buckets, 100.0, 6.25);
+}
+
+#[metrics(rename_all = "PascalCase", default_flags(HighStorageResolution))]
+#[derive(Default)]
+struct HighResolutionMetrics {
+    #[metrics(unit = Millisecond)]
+    latency: Histogram<Duration, SortAndMerge>,
+    #[metrics(unit = Millisecond, flags(NoMetric))]
+    debug_latency: Histogram<Duration, SortAndMerge>,
+}
+
+#[test]
+fn test_histogram_with_emf_flags() {
+    let mut metrics = HighResolutionMetrics::default();
+    metrics.latency.add_value(Duration::from_millis(5));
+    metrics.debug_latency.add_value(Duration::from_millis(7));
+
+    let mut output = vec![];
+    Emf::all_validations("TestNS".to_string(), vec![vec![]])
+        .format(&RootEntry::new(metrics.close()), &mut output)
+        .unwrap();
+
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        json["_aws"]["CloudWatchMetrics"][0]["Metrics"],
+        serde_json::json!([
+            { "Name": "Latency", "Unit": "Milliseconds", "StorageResolution": 1 }
+        ])
+    );
+    assert_eq!(
+        json["Latency"],
+        serde_json::json!({ "Values": [5], "Counts": [1] })
+    );
+    assert_eq!(
+        json["DebugLatency"],
+        serde_json::json!({ "Values": [7], "Counts": [1] })
+    );
 }

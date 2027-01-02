@@ -22,6 +22,7 @@ use metrique_aggregation::value::{KeepLast, Sum};
 use metrique_aggregation::{aggregate, aggregator::KeyedAggregator, sink::WorkerSink};
 use metrique_otel::OtelSink;
 use metrique_otel::flags::{Counter, Gauge, UpDownCounter};
+use metrique_writer_format_emf::flags::HighStorageResolution;
 use opentelemetry_sdk::metrics::{
     InMemoryMetricExporter, PeriodicReader, SdkMeterProvider,
     data::{AggregatedMetrics, MetricData},
@@ -328,5 +329,54 @@ async fn gauge_emits_last_observed_value() {
     assert_eq!(
         observed[0], 7.0,
         "KeepLast + flags(Gauge) should retain only the last observed value"
+    );
+}
+
+/// Flags for another format must not hide the instrument kind, whether it comes
+/// from an OTel flag or from the closed histogram's `Distribution` flag.
+#[metrics(default_flags(HighStorageResolution))]
+struct FanOutMetrics {
+    #[metrics(flags(Counter))]
+    request_count: u64,
+    #[metrics(unit = Millisecond)]
+    latency: Histogram<Duration>,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn flags_for_other_formats_keep_instrument_kind() {
+    let (sink, meter_provider, exporter) = fresh_pipeline();
+    let mut metrics = FanOutMetrics {
+        request_count: 1,
+        latency: Default::default(),
+    }
+    .append_on_drop(sink);
+    metrics.latency.add_value(Duration::from_millis(12));
+    drop(metrics);
+    meter_provider.force_flush().expect("force_flush");
+
+    let mut observed = Vec::new();
+    for rm in &exporter
+        .get_finished_metrics()
+        .expect("get_finished_metrics")
+    {
+        for sm in rm.scope_metrics() {
+            for m in sm.metrics() {
+                observed.push(match m.data() {
+                    AggregatedMetrics::U64(MetricData::Sum(_)) => (m.name().to_owned(), "counter"),
+                    AggregatedMetrics::F64(MetricData::Histogram(_)) => {
+                        (m.name().to_owned(), "histogram")
+                    }
+                    _ => (m.name().to_owned(), "other"),
+                });
+            }
+        }
+    }
+    observed.sort();
+    assert_eq!(
+        observed,
+        [
+            ("latency".to_owned(), "histogram"),
+            ("request_count".to_owned(), "counter"),
+        ]
     );
 }
