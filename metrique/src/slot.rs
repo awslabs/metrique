@@ -214,9 +214,15 @@ impl<T: CloseValue> Slot<T> {
     /// Wait until the child [`SlotGuard`] closes (or panics, in which case any contained fields are dropped from your entry).
     ///
     /// Returns a mutable reference to the inner data if its guard didn't panic, or else None
+    ///
+    /// This is cancel safe: if the returned future is dropped before the guard closes (for example
+    /// because of a timeout), the slot stays open. The data can be waited for again, and is still
+    /// included in the parent if the guard closes before the parent does.
     pub async fn wait_for_data(&mut self) -> &mut Option<T::Closed> {
-        if let Some(rx) = self.rx.take() {
+        if let Some(rx) = self.rx.as_mut() {
             self.data = rx.wait_for_value().await;
+            // Only give up the receiver once it has resolved, to remain cancel safe.
+            self.rx = None;
         }
         &mut self.data
     }
@@ -235,9 +241,9 @@ impl<T: CloseValue> CloseValue for Slot<T> {
     fn close(self) -> Self::Closed {
         match (self.data, self.rx) {
             (Some(data), _) => Some(data),
-            (_, Some(rx)) => rx.take_value(),
-            // TODO: refactor to enum to avoid this branch
-            _ => unreachable!("cannot enter this state"),
+            (None, Some(rx)) => rx.take_value(),
+            // `wait_for_data` completed, but the guard never sent a value or the caller took it
+            (None, None) => None,
         }
     }
 }
@@ -264,8 +270,8 @@ impl<T> Waiting<T> {
     ///
     /// Returns `Some(T)` if the value is received, or `None` if the sender
     /// was dropped without sending a value.
-    async fn wait_for_value(self) -> Option<T> {
-        self.rx.await.ok()
+    async fn wait_for_value(&mut self) -> Option<T> {
+        (&mut self.rx).await.ok()
     }
 }
 
@@ -384,7 +390,13 @@ enum SlotI<T: CloseValue> {
 
 #[cfg(test)]
 mod test {
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        time::Duration,
+    };
+
     use metrique_core::CloseValue;
+    use tokio::time::timeout;
 
     use crate::Slot;
 
@@ -414,6 +426,60 @@ mod test {
         let mut slot: Slot<TestCloseable> = Slot::default();
         let _guard = slot.open(OnParentDrop::Discard).expect("open once");
         assert!(slot.open(OnParentDrop::Discard).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_wait_for_data_cancelled_keeps_data() {
+        let mut slot: Slot<TestCloseable> = Slot::default();
+        let guard = slot.open(OnParentDrop::Discard).expect("open once");
+        assert!(
+            timeout(Duration::from_secs(1), slot.wait_for_data())
+                .await
+                .is_err()
+        );
+        assert!(!guard.parent_is_closed());
+        drop(guard);
+        assert_eq!(slot.wait_for_data().await, &Some(42));
+        assert_eq!(slot.close(), Some(42));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_wait_for_data_cancelled_close_before_guard() {
+        let mut slot: Slot<TestCloseable> = Slot::default();
+        let guard = slot.open(OnParentDrop::Discard).expect("open once");
+        assert!(
+            timeout(Duration::from_secs(1), slot.wait_for_data())
+                .await
+                .is_err()
+        );
+        assert_eq!(slot.close(), None);
+        assert!(guard.parent_is_closed());
+    }
+
+    #[tokio::test]
+    async fn test_close_after_guard_panicked() {
+        struct PanicOnClose;
+        impl CloseValue for PanicOnClose {
+            type Closed = usize;
+
+            fn close(self) -> Self::Closed {
+                panic!("panic in close")
+            }
+        }
+
+        let mut slot = Slot::new(PanicOnClose);
+        let guard = slot.open(OnParentDrop::Discard).expect("open once");
+        assert!(catch_unwind(AssertUnwindSafe(|| drop(guard))).is_err());
+        assert_eq!(slot.wait_for_data().await, &None);
+        assert_eq!(slot.close(), None);
+    }
+
+    #[tokio::test]
+    async fn test_close_after_data_taken() {
+        let mut slot: Slot<TestCloseable> = Slot::default();
+        drop(slot.open(OnParentDrop::Discard).expect("open once"));
+        assert_eq!(slot.wait_for_data().await.take(), Some(42));
+        assert_eq!(slot.close(), None);
     }
 
     #[tokio::test]
